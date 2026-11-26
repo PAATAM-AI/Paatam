@@ -122,6 +122,7 @@ type RemedialPlan = {
 type Props = {
   subject?: string;
   isClassTeacher?: boolean;
+  isStudent?: boolean;
   student?: {
     id?: string;
     name?: string;
@@ -133,6 +134,7 @@ type Props = {
     recentSubmissions?: Array<{
       id: string;
       subject: string;
+      topic?: string;
       score: number;
       maxScore: number;
       submittedAt: string;
@@ -258,6 +260,26 @@ const sampleTopicGaps: Record<string, string[]> = {
   ],
 };
 
+const defaultAssessmentTopics: Record<string, string[]> = {
+  Mathematics: ['Fractions', 'Algebra', 'Quadratic Equations'],
+  Chemistry: ['Chemical Reactions and Equations', 'Acids, Bases and Salts', 'Metals and Non-metals'],
+  Science: ['Force and Motion', 'Electricity', 'Light'],
+  English: ['Grammar', 'Reading Comprehension', 'Writing Skills'],
+  'Social Studies': ['Nationalism in India', 'Resources and Development', 'Power Sharing'],
+  'Computer Science': ['Programming Fundamentals', 'Algorithms', 'Databases'],
+};
+
+function getDefaultAssessmentTopic(subject: string, index: number) {
+  const topics =
+    defaultAssessmentTopics[subject] ||
+    Object.entries(defaultAssessmentTopics).find(
+      ([key]) => key.toLowerCase() === subject.toLowerCase(),
+    )?.[1] ||
+    [`${subject} Concepts`];
+
+  return topics[index % topics.length];
+}
+
 // Demonstration-only topic scores for the visual prototype.
 // Replace this fixture with topic-level API data when that endpoint is available.
 const sampleTopicPerformance: Record<string, Array<{ topic: string; score: number; questions: number }>> = {
@@ -354,6 +376,7 @@ export default function StudentPerformanceDetails({
   student,
   subject = 'All Subjects',
   isClassTeacher = false,
+  isStudent = false,
   onNavigateToAnalytics,
   onNavigateToSubjectAnalytics,
 }: Props) {
@@ -435,7 +458,7 @@ export default function StudentPerformanceDetails({
           : '—',
         score: submission.score,
         maxScore: submission.maxScore || 100,
-        topic: submission.subject,
+        topic: submission.topic || getDefaultAssessmentTopic(submission.subject, index),
       })) || [];
 
     const source =
@@ -595,16 +618,18 @@ export default function StudentPerformanceDetails({
             </p>
           </div>
 
-          <div className="spd-actions-row">
-            <button
-              type="button"
-              className="spd-btn-primary"
-              onClick={() => window.print()}
-            >
-              <Sparkles size={15} />
-              Send Report
-            </button>
-          </div>
+          {!isStudent && (
+            <div className="spd-actions-row">
+              <button
+                type="button"
+                className="spd-btn-primary"
+                onClick={() => window.print()}
+              >
+                <Sparkles size={15} />
+                Send Report
+              </button>
+            </div>
+          )}
         </div>
       </div>
 
@@ -688,13 +713,15 @@ export default function StudentPerformanceDetails({
         <button className={activeTab === 'assessments' ? 'active' : ''} onClick={() => setActiveTab('assessments')}>Assessments</button>
         <button className={activeTab === 'topicPerformance' ? 'active' : ''} onClick={() => setActiveTab('topicPerformance')}>Topic-wise Performance</button>
         <button className={activeTab === 'answerAnalysis' ? 'active' : ''} onClick={() => setActiveTab('answerAnalysis')}>Answer Analysis</button>
-        <button className={activeTab === 'learningGaps' ? 'active' : ''} onClick={() => setActiveTab('learningGaps')}>Learning Gaps</button>
+        {!isStudent && (
+          <button className={activeTab === 'learningGaps' ? 'active' : ''} onClick={() => setActiveTab('learningGaps')}>Learning Gaps</button>
+        )}
         <button className={activeTab === 'remedialPlan' ? 'active' : ''} onClick={() => setActiveTab('remedialPlan')}>Remedial Plan</button>
       </div>
 
       {activeTab === 'overview' && (
         <>
-          <div className={`spd-overview-grid ${!isClassTeacher || subjectSpecific ? 'spd-subject-teacher-grid' : ''}`}>
+          <div className={`spd-overview-grid ${isStudent ? 'spd-student-overview-grid' : ''} ${!isClassTeacher || subjectSpecific ? 'spd-subject-teacher-grid' : ''}`}>
             {/* Assessment Performance */}
             <div className="spd-panel">
               <div className="spd-panel-header">
@@ -771,32 +798,34 @@ export default function StudentPerformanceDetails({
             )}
 
             {/* Learning Insights */}
-            <div className="spd-panel spd-insights-panel">
-              <div className="spd-panel-header">
-                <div className="spd-panel-icon yellow"><Sparkles size={18} /></div>
-                <div>
-                  <h3>Learning Insights</h3>
-                  <p>{subjectSpecific ? subject : 'All subjects'}</p>
+            {!isStudent && (
+              <div className="spd-panel spd-insights-panel">
+                <div className="spd-panel-header">
+                  <div className="spd-panel-icon yellow"><Sparkles size={18} /></div>
+                  <div>
+                    <h3>Learning Insights</h3>
+                    <p>{subjectSpecific ? subject : 'All subjects'}</p>
+                  </div>
+                </div>
+
+                <div className="spd-insights-section">
+                  <h4 className="spd-green-title"><CheckCircle2 size={15} /> Strengths</h4>
+                  <ul>
+                    <li>Completed assessment attempts are available for review.</li>
+                    <li>Review successful answers to reinforce understanding.</li>
+                  </ul>
+                </div>
+
+                <div className="spd-insights-section">
+                  <h4 className="spd-red-title"><AlertTriangle size={15} /> Topics to Review</h4>
+                  <ul>
+                    {availableTopics.slice(0, 4).map((topic) => (
+                      <li key={topic}>{topic}</li>
+                    ))}
+                  </ul>
                 </div>
               </div>
-
-              <div className="spd-insights-section">
-                <h4 className="spd-green-title"><CheckCircle2 size={15} /> Strengths</h4>
-                <ul>
-                  <li>Completed assessment attempts are available for review.</li>
-                  <li>Review successful answers to reinforce understanding.</li>
-                </ul>
-              </div>
-
-              <div className="spd-insights-section">
-                <h4 className="spd-red-title"><AlertTriangle size={15} /> Topics to Review</h4>
-                <ul>
-                  {availableTopics.slice(0, 4).map((topic) => (
-                    <li key={topic}>{topic}</li>
-                  ))}
-                </ul>
-              </div>
-            </div>
+            )}
           </div>
 
           {/* Recent Assessments */}
@@ -864,9 +893,11 @@ export default function StudentPerformanceDetails({
                 </div>
               </div>
 
-              <button type="button" className="spd-panel-footer-link" onClick={() => setActiveTab('learningGaps')}>
-                View learning gaps <ArrowRight size={14} />
-              </button>
+              {!isStudent && (
+                <button type="button" className="spd-panel-footer-link" onClick={() => setActiveTab('learningGaps')}>
+                  View learning gaps <ArrowRight size={14} />
+                </button>
+              )}
             </div>
 
             <div className="spd-panel">

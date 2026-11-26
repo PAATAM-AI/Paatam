@@ -47,6 +47,7 @@ type AnalyticsOverview = {
 type RecentSubmission = {
   id: string;
   subject: string;
+  topic?: string;
   score: number;
   maxScore: number;
   submittedAt: string;
@@ -416,6 +417,7 @@ export default function Analytics({ initialView = 'analytics' }: AnalyticsProps)
     recentSubmissions?: Array<{
       id: string;
       subject: string;
+      topic?: string;
       score: number;
       maxScore: number;
       submittedAt: string;
@@ -686,20 +688,34 @@ export default function Analytics({ initialView = 'analytics' }: AnalyticsProps)
     );
   }
 
-  if (selectedStudent) {
+  const currentStudent =
+    role === 'STUDENT'
+      ? displayedStudents[0] ||
+        analyticsStudents.find(
+          (student) =>
+            student.id === currentUser.id ||
+            student.name.toLowerCase().trim() ===
+              currentUser.name.toLowerCase().trim(),
+        ) ||
+        DEMO_STUDENTS[0]
+      : null;
+  const studentDetail = selectedStudent || currentStudent;
+
+  if (studentDetail) {
     return (
       <StudentPerformanceDetails
-        student={selectedStudent}
+        student={studentDetail}
         subject={selectedSubject}
         isClassTeacher={false}
+        isStudent={role === 'STUDENT'}
         onNavigateToAnalytics={() => {
           setSelectedStudent(null);
           setSelectedSubject('All Subjects');
-          setCurrentView('analytics');
+          if (role !== 'STUDENT') setCurrentView('analytics');
         }}
         onNavigateToSubjectAnalytics={() => {
           setSelectedStudent(null);
-          setCurrentView('analytics');
+          if (role !== 'STUDENT') setCurrentView('analytics');
         }}
       />
     );

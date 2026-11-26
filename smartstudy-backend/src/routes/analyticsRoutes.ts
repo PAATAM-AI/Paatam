@@ -130,6 +130,7 @@ router.get('/analytics/students', optionalAuth, async (req: AuthenticatedRequest
         recentSubmissions: studentSubs.slice(0, 3).map(s => ({
           id: s.id,
           subject: s.subject,
+          topic: s.topic || s.topic_name || null,
           score: s.score,
           maxScore: s.max_score,
           submittedAt: s.submitted_at
