@@ -913,9 +913,11 @@ export default function StudentPerformanceDetails({
                     </p>
                   </div>
                 </div>
-                <button type="button" className="spd-btn-primary sm" onClick={openPlanModal}>
-                  <Sparkles size={14} /> Generate New Plan
-                </button>
+                {!isStudent && (
+                  <button type="button" className="spd-btn-primary sm" onClick={openPlanModal}>
+                    <Sparkles size={14} /> Generate New Plan
+                  </button>
+                )}
               </div>
 
               <div className="spd-table-wrap">
@@ -931,14 +933,16 @@ export default function StudentPerformanceDetails({
                         <td>
                           <div className="spd-action-btns">
                             <button type="button" className="spd-sm-btn" onClick={() => setViewPlan(plan)}>View</button>
-                            <button
-                              type="button"
-                              className="spd-sm-btn primary"
-                              onClick={() => assignPlan(plan.id)}
-                              disabled={plan.status === 'Assigned'}
-                            >
-                              {plan.status === 'Assigned' ? 'Assigned' : 'Assign'}
-                            </button>
+                            {!isStudent && (
+                              <button
+                                type="button"
+                                className="spd-sm-btn primary"
+                                onClick={() => assignPlan(plan.id)}
+                                disabled={plan.status === 'Assigned'}
+                              >
+                                {plan.status === 'Assigned' ? 'Assigned' : 'Assign'}
+                              </button>
+                            )}
                           </div>
                         </td>
                       </tr>
@@ -950,12 +954,14 @@ export default function StudentPerformanceDetails({
                 </table>
               </div>
 
-              <div className="spd-note-box">
-                <span>
-                  Plans generated here are currently held in page state. Backend persistence
-                  and assessment generation require the corresponding API integration.
-                </span>
-              </div>
+              {!isStudent && (
+                <div className="spd-note-box">
+                  <span>
+                    Plans generated here are currently held in page state. Backend persistence
+                    and assessment generation require the corresponding API integration.
+                  </span>
+                </div>
+              )}
             </div>
           </div>
         </>
@@ -1223,9 +1229,11 @@ export default function StudentPerformanceDetails({
               <h3>{subjectSpecific ? `${subject} Remedial Plans` : 'Remedial Plans'}</h3>
               <p>Generated practice assessments for learning gaps.</p>
             </div>
-            <button type="button" className="spd-btn-primary sm" onClick={openPlanModal}>
-              <Sparkles size={14} /> Generate New Plan
-            </button>
+            {!isStudent && (
+              <button type="button" className="spd-btn-primary sm" onClick={openPlanModal}>
+                <Sparkles size={14} /> Generate New Plan
+              </button>
+            )}
           </div>
           <div className="spd-table-wrap">
             <table className="spd-remedial-table">
@@ -1238,9 +1246,11 @@ export default function StudentPerformanceDetails({
                     <td>
                       <div className="spd-action-btns">
                         <button className="spd-sm-btn" type="button" onClick={() => setViewPlan(plan)}>View</button>
-                        <button className="spd-sm-btn primary" type="button" disabled={plan.status === 'Assigned'} onClick={() => assignPlan(plan.id)}>
-                          {plan.status === 'Assigned' ? 'Assigned' : 'Assign'}
-                        </button>
+                        {!isStudent && (
+                          <button className="spd-sm-btn primary" type="button" disabled={plan.status === 'Assigned'} onClick={() => assignPlan(plan.id)}>
+                            {plan.status === 'Assigned' ? 'Assigned' : 'Assign'}
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -1372,23 +1382,27 @@ export default function StudentPerformanceDetails({
               <p><strong>Assessment format:</strong> {viewPlan.format}</p>
               <p><strong>Number of questions:</strong> {viewPlan.questions}</p>
               <p><strong>Status:</strong> {viewPlan.status}</p>
-              <div className="spd-note-box">
-                This entry represents the generated plan configuration. Actual question content will be provided when the exam-generation API is connected.
-              </div>
+              {!isStudent && (
+                <div className="spd-note-box">
+                  This entry represents the generated plan configuration. Actual question content will be provided when the exam-generation API is connected.
+                </div>
+              )}
             </div>
             <div className="spd-modal-footer">
               <button type="button" className="spd-btn-outline" onClick={() => setViewPlan(null)}>Close</button>
-              <button
-                type="button"
-                className="spd-btn-primary"
-                disabled={viewPlan.status === 'Assigned'}
-                onClick={() => {
-                  assignPlan(viewPlan.id);
-                  setViewPlan({ ...viewPlan, status: 'Assigned' });
-                }}
-              >
-                {viewPlan.status === 'Assigned' ? 'Assigned' : 'Assign Plan'}
-              </button>
+              {!isStudent && (
+                <button
+                  type="button"
+                  className="spd-btn-primary"
+                  disabled={viewPlan.status === 'Assigned'}
+                  onClick={() => {
+                    assignPlan(viewPlan.id);
+                    setViewPlan({ ...viewPlan, status: 'Assigned' });
+                  }}
+                >
+                  {viewPlan.status === 'Assigned' ? 'Assigned' : 'Assign Plan'}
+                </button>
+              )}
             </div>
           </section>
         </div>
