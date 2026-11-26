@@ -18,6 +18,7 @@ import './SubjectAnalytics.css';
 import StudentsList from './StudentsList';
 import LearningGapDetails from './LearningGapDetails';
 import StudentPerformanceDetails from './StudentPerformanceDetails';
+import { useAuth } from '../context/AuthContext';
 
 type GradeDistribution = {
   A: number;
@@ -69,6 +70,26 @@ type StudentAnalyticsItem = {
 };
 
 const DEMO_STUDENTS: StudentAnalyticsItem[] = [
+  {
+    id: 'student-204',
+    name: 'Nikhil Sharma',
+    rollNumber: '204',
+    admissionNo: 'PA-DEMO-STUDENT-204',
+    className: 'Class 10',
+    sectionName: 'A',
+    parentName: 'Demo Parent',
+    parentPhone: 'Demo contact',
+    testsTaken: 3,
+    avgPercentage: 82,
+    status: 'Excelling',
+    knowledgeGaps: ['Chemical equations'],
+    excelledAreas: ['Mathematics', 'Science'],
+    recentSubmissions: [
+      { id: 'demo-nikhil-sub-1', subject: 'Chemistry', score: 42, maxScore: 50, submittedAt: '2026-10-24' },
+      { id: 'demo-nikhil-sub-2', subject: 'Mathematics', score: 39, maxScore: 50, submittedAt: '2026-10-20' },
+      { id: 'demo-nikhil-sub-3', subject: 'Science', score: 42, maxScore: 50, submittedAt: '2026-10-17' },
+    ],
+  },
   {
     id: 'demo-student-1',
     name: 'Aarav Sharma',
@@ -273,6 +294,21 @@ const DEMO_OVERVIEW: AnalyticsOverview = {
   ],
 };
 
+const DEMO_STUDENT_OVERVIEW: AnalyticsOverview = {
+  totalStudents: 1,
+  totalClasses: 1,
+  totalAssignments: 3,
+  totalSubmissions: 3,
+  avgScore: 82,
+  aiAccuracy: 96,
+  gradeDistribution: { A: 2, B: 1, C: 0, D: 0 },
+  subjectPerformance: [
+    { subject: 'Chemistry', papersEvaluated: 1, avgPercentage: 84 },
+    { subject: 'Mathematics', papersEvaluated: 1, avgPercentage: 78 },
+    { subject: 'Science', papersEvaluated: 1, avgPercentage: 84 },
+  ],
+};
+
 const SAMPLE_SUBJECTS = [
   { subject: 'Mathematics', score: 82, color: 'purple' },
   { subject: 'Science', score: 76, color: 'green' },
@@ -352,6 +388,7 @@ interface AnalyticsProps {
 }
 
 export default function Analytics({ initialView = 'analytics' }: AnalyticsProps) {
+  const { role, currentUser } = useAuth();
   const [currentView, setCurrentView] = useState<'analytics' | 'studentsList' | 'learningGaps'>(initialView);
 
   const [overview, setOverview] = useState<AnalyticsOverview>(DEFAULT_OVERVIEW);
@@ -481,8 +518,16 @@ export default function Analytics({ initialView = 'analytics' }: AnalyticsProps)
   }, [academicYear, selectedClass, selectedSection, selectedPeriod]);
 
   const isUsingDemoData = students.length === 0;
-  const displayedStudents = isUsingDemoData ? DEMO_STUDENTS : students;
-  const displayedOverview = isUsingDemoData ? DEMO_OVERVIEW : overview;
+  const analyticsStudents = isUsingDemoData ? DEMO_STUDENTS : students;
+  const displayedStudents = role === 'STUDENT'
+    ? analyticsStudents.filter((student) =>
+        student.id === currentUser.id ||
+        student.name.toLowerCase().trim() === currentUser.name.toLowerCase().trim()
+      )
+    : analyticsStudents;
+  const displayedOverview = role === 'STUDENT'
+    ? (isUsingDemoData ? DEMO_STUDENT_OVERVIEW : overview)
+    : (isUsingDemoData ? DEMO_OVERVIEW : overview);
 
   const classOptions = useMemo(
     () =>
