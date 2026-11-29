@@ -6,7 +6,10 @@ import { extractQuestionsFromImage, normalizeQuestionEvaluations, validateEvalua
 test('extracts oversized question-paper OCR through bounded chat prompts', async () => {
   const originalFetch = globalThis.fetch;
   const originalKey = process.env.SARVAM_API_KEY;
+  const originalProvider = process.env.PRIMARY_AI_PROVIDER;
   process.env.SARVAM_API_KEY = 'test-key';
+  // Non-Indic subjects only route to Sarvam when it is the configured primary provider (sarvamService.shouldRouteOcrToSarvam)
+  process.env.PRIMARY_AI_PROVIDER = 'sarvam';
   let chatCalls = 0;
   const promptLengths: number[] = [];
   const largeOcr = Array.from({ length: 15 }, (_, index) => `Question block ${index + 1}\n${'content '.repeat(4200)}`).join('\n\n');
@@ -41,6 +44,8 @@ test('extracts oversized question-paper OCR through bounded chat prompts', async
     globalThis.fetch = originalFetch;
     if (originalKey === undefined) delete process.env.SARVAM_API_KEY;
     else process.env.SARVAM_API_KEY = originalKey;
+    if (originalProvider === undefined) delete process.env.PRIMARY_AI_PROVIDER;
+    else process.env.PRIMARY_AI_PROVIDER = originalProvider;
   }
 });
 

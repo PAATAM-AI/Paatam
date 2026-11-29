@@ -56,10 +56,28 @@ app.use((req, res, next) => {
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 
+// Credential fields must never be written to logs or returned to clients
+const SENSITIVE_KEYS = new Set(['password', 'password_hash', 'passwordHash']);
+const stripSensitive = (value: any, depth = 0): any => {
+  if (depth > 12 || value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) return value.map((item) => stripSensitive(item, depth + 1));
+  if (value instanceof Date || Buffer.isBuffer(value)) return value;
+  const out: any = {};
+  for (const [key, item] of Object.entries(value)) {
+    if (!SENSITIVE_KEYS.has(key)) out[key] = stripSensitive(item, depth + 1);
+  }
+  return out;
+};
+app.use((req, res, next) => {
+  const originalJson = res.json.bind(res);
+  res.json = ((body: any) => originalJson(stripSensitive(body))) as typeof res.json;
+  next();
+});
+
 // Incoming HTTP Request Logger
 app.use((req, res, next) => {
   const timeStr = new Date().toLocaleTimeString();
-  const summary = req.method === 'GET' ? '' : (req.body && Object.keys(req.body).length > 0 ? `| Payload: ${JSON.stringify(req.body).substring(0, 100)}...` : '');
+  const summary = req.method === 'GET' ? '' : (req.body && Object.keys(req.body).length > 0 ? `| Payload: ${JSON.stringify(req.body, (key, value) => (SENSITIVE_KEYS.has(key) ? '[REDACTED]' : value)).substring(0, 100)}...` : '');
   console.log(`📡 [UI ACTION] ${req.method} ${req.originalUrl} (${timeStr}) ${summary}`);
   next();
 });
@@ -81,16 +99,19 @@ app.get('/api/health', (req, res) => {
   res.json({
     status: 'ok',
     message: 'PAATAM.AI Backend Active (Enterprise School Management + AI Engine)',
-    primaryProvider: process.env.PRIMARY_AI_PROVIDER || 'gemini',
-    geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
-    geminiModel: getConfiguredGeminiModel(),
-    sarvamConfigured: Boolean(process.env.SARVAM_API_KEY),
-    sarvamChatModel: process.env.SARVAM_CHAT_MODEL || 'sarvam-105b',
     supabaseActive: isSupabaseConfigured()
   });
 });
 
-app.get('/api/test-models', async (req, res) => {
+// Destructive / paid diagnostic endpoints are development-only. They are not registered unless
+// ENABLE_DEV_ENDPOINTS=true is set explicitly (never set this in production).
+const devEndpointsEnabled = process.env.ENABLE_DEV_ENDPOINTS === 'true';
+const devOnly = (req: express.Request, res: express.Response, next: express.NextFunction) => {
+  if (!devEndpointsEnabled) return res.status(404).json({ success: false, message: 'Not found' });
+  next();
+};
+
+app.get('/api/test-models', devOnly, async (req, res) => {
   const geminiKey = process.env.GEMINI_API_KEY || '';
   const results: any = { gemini: {} };
 
@@ -120,7 +141,7 @@ app.get('/api/test-models', async (req, res) => {
   res.json(results);
 });
 
-app.delete('/api/clear', async (req, res) => {
+app.delete('/api/clear', devOnly, async (req, res) => {
   try {
     console.log(`\n🧹 [DATABASE RESET] Received request to clear all Supabase tables...`);
     if (isSupabaseConfigured()) {

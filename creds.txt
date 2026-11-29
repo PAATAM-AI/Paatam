@@ -1,2 +1,0 @@
-project name = myschool
-password = Mohityadav@6879

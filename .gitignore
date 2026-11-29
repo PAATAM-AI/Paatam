@@ -42,3 +42,6 @@ Thumbs.db
 .vscode/
 .idea/
 *.tsbuildinfo
+# Credentials must never be committed
+creds.txt
+*.pem
