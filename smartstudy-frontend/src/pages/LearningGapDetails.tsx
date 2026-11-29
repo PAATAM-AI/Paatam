@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   Users,
   BarChart3,
@@ -14,47 +14,138 @@ import {
 
 type Props = {
   subject: string;
+  students?: any[];
   onBack: () => void;
 };
 
-export default function LearningGapDetails({ subject, onBack }: Props) {
+export default function LearningGapDetails({ subject, students = [], onBack }: Props) {
   const [academicYear, setAcademicYear] = useState('2025–2026');
-  const [selectedClass, setSelectedClass] = useState('Class 8');
-  const [selectedSection, setSelectedSection] = useState('Section A');
-  const [selectedAssessment, setSelectedAssessment] = useState('Midterm (20 Sep 2025)');
+  const [selectedClass, setSelectedClass] = useState('All Classes');
+  const [selectedSection, setSelectedSection] = useState('All Sections');
+  const [selectedAssessment, setSelectedAssessment] = useState('Latest Assessment');
   const [scoreRangeFilter, setScoreRangeFilter] = useState('Below 40% (0 – 40%)');
   const [searchQuery, setSearchQuery] = useState('');
 
-  const topicsData = [
-    { id: 1, chapter: 'Rational Numbers', avgScore: '45%', belowCount: '5 students', coverage: '80%', coverageWidth: '80%', scoreColor: '#fa514d', barColor: '#22c55e' },
-    { id: 2, chapter: 'Algebraic Expressions', avgScore: '32%', belowCount: '7 students', coverage: '50%', coverageWidth: '50%', scoreColor: '#fa514d', barColor: '#f59e0b' },
-    { id: 3, chapter: 'Linear Equations', avgScore: '38%', belowCount: '6 students', coverage: '40%', coverageWidth: '40%', scoreColor: '#fa514d', barColor: '#ef4444' },
-    { id: 4, chapter: 'Understanding Quadrilaterals', avgScore: '58%', belowCount: '3 students', coverage: '75%', coverageWidth: '75%', scoreColor: '#319d96', barColor: '#22c55e' },
-    { id: 5, chapter: 'Data Handling', avgScore: '62%', belowCount: '2 students', coverage: '25%', coverageWidth: '25%', scoreColor: '#319d96', barColor: '#ef4444' },
-  ];
+  // Extract all student scores for this subject
+  const studentSubjectScores = useMemo(() => {
+    return students.map((student) => {
+      const matchingSub = (student.recentSubmissions || []).find(
+        (s: any) => s.subject === subject,
+      ) || student.recentSubmissions?.[0];
 
-  const topicSupportData = [
-    { id: 1, topic: 'Algebraic Expressions', count: '7 students' },
-    { id: 2, topic: 'Linear Equations', count: '6 students' },
-    { id: 3, topic: 'Rational Numbers', count: '5 students' },
-    { id: 4, topic: 'Understanding Quadrilaterals', count: '3 students' },
-    { id: 5, topic: 'Data Handling', count: '2 students' },
-  ];
+      let score = student.avgPercentage;
+      if (matchingSub && matchingSub.score !== null) {
+        const max = Number(matchingSub.maxScore || 40);
+        score = max > 0 ? Math.round((Number(matchingSub.score) / max) * 100) : 0;
+      }
 
-  const lowPerformanceStudents = [
-    { id: '1', name: 'Aarav S.', rollNumber: '001', admissionNo: 'ADM001', score: '18%', range: '0 – 20%', rangeColor: '#f87171', weakTopics: 'Algebraic Expressions, Linear Equations' },
-    { id: '2', name: 'Meera K.', rollNumber: '002', admissionNo: 'ADM002', score: '22%', range: '21 – 40%', rangeColor: '#fbad72', weakTopics: 'Rational numbers, Data handling' },
-    { id: '3', name: 'Rohan P.', rollNumber: '003', admissionNo: 'ADM003', score: '28%', range: '21 – 40%', rangeColor: '#fbad72', weakTopics: 'Linear equations, Quadrilaterals' },
-    { id: '4', name: 'Neha T.', rollNumber: '006', admissionNo: 'ADM006', score: '32%', range: '21 – 40%', rangeColor: '#fbad72', weakTopics: 'Algebraic expressions' },
-    { id: '5', name: 'Vikram J.', rollNumber: '008', admissionNo: 'ADM008', score: '35%', range: '21 – 40%', rangeColor: '#fbad72', weakTopics: 'Data handling, Rational numbers' },
-    { id: '6', name: 'Pooja R.', rollNumber: '010', admissionNo: 'ADM010', score: '38%', range: '21 – 40%', rangeColor: '#fbad72', weakTopics: 'Linear equations' },
-    { id: '7', name: 'Karan M.', rollNumber: '011', admissionNo: 'ADM011', score: '20%', range: '21 – 40%', rangeColor: '#fbad72', weakTopics: 'Algebraic expressions, Quadrilaterals' },
-    { id: '8', name: 'Divya L.', rollNumber: '015', admissionNo: 'ADM015', score: '12%', range: '0 – 20%', rangeColor: '#f87171', weakTopics: 'Rational numbers, Linear equations' },
-  ];
+      const gaps: string[] = [];
+      if (Array.isArray(student.knowledgeGaps)) gaps.push(...student.knowledgeGaps);
+      if (matchingSub?.aiEvaluation?.knowledgeGaps && Array.isArray(matchingSub.aiEvaluation.knowledgeGaps)) {
+        gaps.push(...matchingSub.aiEvaluation.knowledgeGaps);
+      }
 
-  const filteredStudents = lowPerformanceStudents.filter(s =>
-    !searchQuery || s.name.toLowerCase().includes(searchQuery.toLowerCase()) || s.admissionNo.toLowerCase().includes(searchQuery.toLowerCase())
-  );
+      return {
+        id: student.id,
+        name: student.name,
+        rollNumber: student.rollNumber || '—',
+        admissionNo: student.admissionNo || '—',
+        score: score ?? 0,
+        weakTopics: Array.from(new Set(gaps)),
+      };
+    });
+  }, [students, subject]);
+
+  // Dynamic 5 KPI Score Ranges
+  const kpis = useMemo(() => {
+    const scores = studentSubjectScores.map((s) => s.score);
+    return {
+      below20: scores.filter((s) => s <= 20).length,
+      from21to40: scores.filter((s) => s > 20 && s <= 40).length,
+      from41to60: scores.filter((s) => s > 40 && s <= 60).length,
+      from61to80: scores.filter((s) => s > 60 && s <= 80).length,
+      above80: scores.filter((s) => s > 80).length,
+    };
+  }, [studentSubjectScores]);
+
+  // Dynamic Topic Learning Gaps derived from real student knowledge gaps
+  const { topicsData, topicSupportData } = useMemo(() => {
+    const topicMap: Record<string, { totalScore: number; studentCount: number; below40Count: number }> = {};
+
+    studentSubjectScores.forEach((st) => {
+      st.weakTopics.forEach((topic) => {
+        if (!topicMap[topic]) {
+          topicMap[topic] = { totalScore: 0, studentCount: 0, below40Count: 0 };
+        }
+        topicMap[topic].totalScore += st.score;
+        topicMap[topic].studentCount += 1;
+        if (st.score <= 40) {
+          topicMap[topic].below40Count += 1;
+        }
+      });
+    });
+
+    const entries = Object.entries(topicMap);
+
+    const topics = entries.map(([chapter, stats], idx) => {
+      const avg = Math.round(stats.totalScore / Math.max(stats.studentCount, 1));
+      const coverage = Math.min(100, Math.round((stats.studentCount / Math.max(studentSubjectScores.length, 1)) * 100));
+      return {
+        id: idx + 1,
+        chapter,
+        avgScore: `${avg}%`,
+        belowCount: `${stats.below40Count} students`,
+        coverage: `${coverage}%`,
+        coverageWidth: `${coverage}%`,
+        scoreColor: avg < 50 ? '#fa514d' : '#319d96',
+        barColor: avg < 40 ? '#ef4444' : avg < 60 ? '#f59e0b' : '#22c55e',
+        studentCount: stats.studentCount,
+        below40Count: stats.below40Count,
+      };
+    });
+
+    const support = [...topics]
+      .sort((a, b) => b.below40Count - a.below40Count)
+      .slice(0, 5)
+      .map((t, idx) => ({
+        id: idx + 1,
+        topic: t.chapter,
+        count: `${t.below40Count} students`,
+      }));
+
+    return { topicsData: topics, topicSupportData: support };
+  }, [studentSubjectScores]);
+
+  // Filter low performance students based on score and filter
+  const lowPerformanceStudents = useMemo(() => {
+    return studentSubjectScores
+      .filter((st) => {
+        if (scoreRangeFilter === '0 – 20%') return st.score <= 20;
+        if (scoreRangeFilter === '21 – 40%') return st.score > 20 && st.score <= 40;
+        return st.score <= 40;
+      })
+      .map((st) => ({
+        id: st.id,
+        name: st.name,
+        rollNumber: st.rollNumber,
+        admissionNo: st.admissionNo,
+        score: `${st.score}%`,
+        range: st.score <= 20 ? '0 – 20%' : '21 – 40%',
+        rangeColor: st.score <= 20 ? '#f87171' : '#fbad72',
+        weakTopics: st.weakTopics.length > 0 ? st.weakTopics.join(', ') : 'Foundational concepts',
+      }));
+  }, [studentSubjectScores, scoreRangeFilter]);
+
+  const filteredStudents = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return lowPerformanceStudents.filter(
+      (s) =>
+        !q ||
+        s.name.toLowerCase().includes(q) ||
+        s.admissionNo.toLowerCase().includes(q) ||
+        s.rollNumber.toLowerCase().includes(q),
+    );
+  }, [lowPerformanceStudents, searchQuery]);
 
   return (
     <div className="subject-analytics learning-gap-page">
@@ -77,16 +168,16 @@ export default function LearningGapDetails({ subject, onBack }: Props) {
         <span style={{ color: '#0f172a', fontWeight: 600 }}>Learning Gap Details</span>
       </div>
 
-      {/* Header Container holding Title and Filters nearby with flex-wrap and gap */}
+      {/* Header Container */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '24px', marginBottom: '20px' }}>
         <div style={{ flexShrink: 0 }}>
           <h1 style={{ fontSize: '24px', fontWeight: 700, color: '#0f172a', margin: 0 }}>Learning Gap Details</h1>
           <p style={{ color: '#475569', fontSize: '13px', margin: '4px 0 0 0' }}>
-            {subject} - Class 8, Section A | Midterm (20 Sep 2025)
+            {subject} · Live diagnostic analysis from evaluated student answer sheets
           </p>
         </div>
 
-        {/* Filters Group placed nearby */}
+        {/* Filters Group */}
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginLeft: 'auto' }}>
           <label className="analytics-filter" style={{ margin: 0 }}>
             <span>Academic Year</span>
@@ -103,8 +194,7 @@ export default function LearningGapDetails({ subject, onBack }: Props) {
             <span>Class</span>
             <div className="analytics-select-wrap">
               <select value={selectedClass} onChange={(e) => setSelectedClass(e.target.value)}>
-                <option>Class 8</option>
-                <option>Class 9</option>
+                <option>All Classes</option>
               </select>
               <ChevronDown size={15} />
             </div>
@@ -114,8 +204,7 @@ export default function LearningGapDetails({ subject, onBack }: Props) {
             <span>Section</span>
             <div className="analytics-select-wrap">
               <select value={selectedSection} onChange={(e) => setSelectedSection(e.target.value)}>
-                <option>Section A</option>
-                <option>Section B</option>
+                <option>All Sections</option>
               </select>
               <ChevronDown size={15} />
             </div>
@@ -135,8 +224,7 @@ export default function LearningGapDetails({ subject, onBack }: Props) {
             <span>Assessment</span>
             <div className="analytics-select-wrap">
               <select value={selectedAssessment} onChange={(e) => setSelectedAssessment(e.target.value)}>
-                <option>Midterm (20 Sep 2025)</option>
-                <option>Unit Test 1</option>
+                <option>Latest Assessment</option>
               </select>
               <ChevronDown size={15} />
             </div>
@@ -144,13 +232,13 @@ export default function LearningGapDetails({ subject, onBack }: Props) {
         </div>
       </div>
 
-      {/* 5 KPI Cards in a Single Horizontal Row */}
+      {/* 5 KPI Cards */}
       <section className="subject-kpis" style={{ display: 'grid', gridTemplateColumns: 'repeat(5, minmax(0, 1fr))', gap: '10px' }}>
         <article className="subject-kpi subject-kpi-red" style={{ padding: '10px', display: 'flex', alignItems: 'center', gap: '10px', background: '#fef2f2', border: '1px solid #fecaca', borderRadius: '8px' }}>
           <div className="subject-kpi-icon" style={{ background: '#fee2e2', color: '#dc2626', padding: '8px', borderRadius: '6px' }}><AlertTriangle size={18} /></div>
           <div style={{ minWidth: 0 }}>
             <span style={{ fontSize: '11px', color: '#991b1b', display: 'block', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>Students Below 20%</span>
-            <strong style={{ fontSize: '18px', color: '#7f1d1d', display: 'block' }}>2</strong>
+            <strong style={{ fontSize: '18px', color: '#7f1d1d', display: 'block' }}>{kpis.below20}</strong>
             <small style={{ fontSize: '10px', color: '#b91c1c', whiteSpace: 'nowrap' }}>Immediate support</small>
           </div>
         </article>
@@ -159,7 +247,7 @@ export default function LearningGapDetails({ subject, onBack }: Props) {
           <div className="subject-kpi-icon" style={{ background: '#ffedd5', color: '#ea580c', padding: '8px', borderRadius: '6px' }}><UserRound size={18} /></div>
           <div style={{ minWidth: 0 }}>
             <span style={{ fontSize: '11px', color: '#9a3412', display: 'block', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>Students 21% - 40%</span>
-            <strong style={{ fontSize: '18px', color: '#7c2d12', display: 'block' }}>6</strong>
+            <strong style={{ fontSize: '18px', color: '#7c2d12', display: 'block' }}>{kpis.from21to40}</strong>
             <small style={{ fontSize: '10px', color: '#c2410c', whiteSpace: 'nowrap' }}>Focused practice</small>
           </div>
         </article>
@@ -168,7 +256,7 @@ export default function LearningGapDetails({ subject, onBack }: Props) {
           <div className="subject-kpi-icon" style={{ background: '#fef08a', color: '#ca8a04', padding: '8px', borderRadius: '6px' }}><Info size={18} /></div>
           <div style={{ minWidth: 0 }}>
             <span style={{ fontSize: '11px', color: '#854d0e', display: 'block', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>Students 41% - 60%</span>
-            <strong style={{ fontSize: '18px', color: '#713f12', display: 'block' }}>12</strong>
+            <strong style={{ fontSize: '18px', color: '#713f12', display: 'block' }}>{kpis.from41to60}</strong>
             <small style={{ fontSize: '10px', color: '#a16207', whiteSpace: 'nowrap' }}>Moderate support</small>
           </div>
         </article>
@@ -177,7 +265,7 @@ export default function LearningGapDetails({ subject, onBack }: Props) {
           <div className="subject-kpi-icon" style={{ background: '#f3e8ff', color: '#9333ea', padding: '8px', borderRadius: '6px' }}><BarChart3 size={18} /></div>
           <div style={{ minWidth: 0 }}>
             <span style={{ fontSize: '11px', color: '#6b21a8', display: 'block', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>Students 61% - 80%</span>
-            <strong style={{ fontSize: '18px', color: '#581c87', display: 'block' }}>14</strong>
+            <strong style={{ fontSize: '18px', color: '#581c87', display: 'block' }}>{kpis.from61to80}</strong>
             <small style={{ fontSize: '10px', color: '#9333ea', whiteSpace: 'nowrap' }}>Performing well</small>
           </div>
         </article>
@@ -186,13 +274,13 @@ export default function LearningGapDetails({ subject, onBack }: Props) {
           <div className="subject-kpi-icon" style={{ background: '#dbeafe', color: '#2563eb', padding: '8px', borderRadius: '6px' }}><Star size={18} /></div>
           <div style={{ minWidth: 0 }}>
             <span style={{ fontSize: '11px', color: '#1e40af', display: 'block', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>Students 81% - 100%</span>
-            <strong style={{ fontSize: '18px', color: '#1e3a8a', display: 'block' }}>6</strong>
+            <strong style={{ fontSize: '18px', color: '#1e3a8a', display: 'block' }}>{kpis.above80}</strong>
             <small style={{ fontSize: '10px', color: '#2563eb', whiteSpace: 'nowrap' }}>Strong performance</small>
           </div>
         </article>
       </section>
 
-      {/* Two Side-by-Side Panels cleanly fitted without horizontal scroll */}
+      {/* Two Side-by-Side Panels */}
       <section className="subject-chart-grid" style={{ marginTop: '20px' }}>
         <article className="subject-panel" style={{ overflowX: 'hidden' }}>
           <div className="subject-panel-heading" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -200,12 +288,9 @@ export default function LearningGapDetails({ subject, onBack }: Props) {
               <BookOpen size={20} />
               <div>
                 <h2>Topic-wise Learning Gaps</h2>
-                <p>Average score and number of students below 40% for each topic.</p>
+                <p>Average score and number of students below 40% for each topic in {subject}.</p>
               </div>
             </div>
-            <span style={{ color: '#0f766e', fontSize: '12px', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '4px', whiteSpace: 'nowrap' }}>
-              View all topics <ChevronRight size={14} />
-            </span>
           </div>
 
           <div style={{ marginTop: '12px', width: '100%', overflowX: 'hidden' }}>
@@ -242,6 +327,13 @@ export default function LearningGapDetails({ subject, onBack }: Props) {
                     <td style={{ padding: '10px 4px', textAlign: 'center' }}><ChevronRight size={16} color="#94a3b8" /></td>
                   </tr>
                 ))}
+                {topicsData.length === 0 && (
+                  <tr>
+                    <td colSpan={6} style={{ textAlign: 'center', padding: '24px', color: '#64748b' }}>
+                      No topic learning gaps identified yet for {subject}.
+                    </td>
+                  </tr>
+                )}
               </tbody>
             </table>
           </div>
@@ -277,6 +369,13 @@ export default function LearningGapDetails({ subject, onBack }: Props) {
                     <td style={{ padding: '12px 6px', textAlign: 'center' }}><ChevronRight size={16} color="#94a3b8" /></td>
                   </tr>
                 ))}
+                {topicSupportData.length === 0 && (
+                  <tr>
+                    <td colSpan={4} style={{ textAlign: 'center', padding: '24px', color: '#64748b' }}>
+                      No support topics identified yet for {subject}.
+                    </td>
+                  </tr>
+                )}
               </tbody>
             </table>
           </div>
@@ -289,8 +388,8 @@ export default function LearningGapDetails({ subject, onBack }: Props) {
           <div className="subject-panel-heading">
             <UserRound size={24} />
             <div>
-              <h2>Students with Low Performance (Below 40%)</h2>
-              <p>List of students who scored below 40% in this assessment.</p>
+              <h2>Students with Low Performance ({scoreRangeFilter})</h2>
+              <p>List of students evaluated in this score range for {subject}.</p>
             </div>
           </div>
 
@@ -323,10 +422,9 @@ export default function LearningGapDetails({ subject, onBack }: Props) {
                 <th>Student Name</th>
                 <th>Roll No.</th>
                 <th>Admission No.</th>
-                <th>Latest Score</th>
+                <th>Score</th>
                 <th>Score Range</th>
                 <th>Major Weak Topics (from submission analysis)</th>
-                <th>Actions</th>
               </tr>
             </thead>
             <tbody>
@@ -347,20 +445,22 @@ export default function LearningGapDetails({ subject, onBack }: Props) {
                     </span>
                   </td>
                   <td>{st.weakTopics}</td>
-                  <td>
-                    <button type="button" style={{ display: 'flex', alignItems: 'center', gap: '4px', padding: '4px 10px', background: '#f1f5f9', border: '1px solid #cbd5e1', borderRadius: '4px', fontSize: '12px', fontWeight: 600, cursor: 'pointer' }}>
-                      View <ChevronDown size={13} />
-                    </button>
-                  </td>
                 </tr>
               ))}
+              {filteredStudents.length === 0 && (
+                <tr>
+                  <td colSpan={7} style={{ textAlign: 'center', padding: '24px', color: '#64748b' }}>
+                    No students fall in this score range.
+                  </td>
+                </tr>
+              )}
             </tbody>
           </table>
         </div>
 
         <div className="subject-table-footer" style={{ marginTop: '16px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <span style={{ fontSize: '13px', color: '#64748b' }}>
-            Showing 1 - {filteredStudents.length} of {filteredStudents.length} students (Below 40%)
+            Showing {filteredStudents.length} of {lowPerformanceStudents.length} students ({scoreRangeFilter})
           </span>
           <div className="subject-pagination">
             <button className="active">1</button>

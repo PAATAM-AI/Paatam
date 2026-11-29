@@ -21,12 +21,15 @@ export type CohortStudent = {
   className: string;
   sectionName: string;
   avgPercentage: number;
+  knowledgeGaps?: string[];
+  excelledAreas?: string[];
   recentSubmissions: Array<{
     id: string;
     subject: string;
     score: number;
     maxScore: number;
     submittedAt: string;
+    aiEvaluation?: any;
   }>;
 };
 
@@ -42,7 +45,6 @@ type CohortDefinition = {
   status: string;
   type: 'red' | 'orange' | 'blue' | 'green';
   range: string;
-  topics: string[];
   pattern: string;
   action: string;
 };
@@ -54,11 +56,10 @@ const cohortDefinitions: CohortDefinition[] = [
     status: 'Needs intensive support',
     type: 'red',
     range: '0–40%',
-    topics: ['Adding unlike fractions', 'Equivalent fractions'],
     pattern:
-      'Students in this score band may need support with foundational steps. Review their answers to identify difficulties with common denominators, equivalent forms, and calculation steps.',
+      'Students in this score band need support with foundational concepts. Review their evaluated answer sheets for specific calculation, conceptual, and reasoning steps.',
     action:
-      'Provide teacher-led reteaching in a small group, worked examples, and short practice questions with immediate feedback.',
+      'Provide teacher-led reteaching in a small group, step-by-step worked examples, and targeted practice with immediate AI feedback.',
   },
   {
     id: 'targeted',
@@ -66,11 +67,10 @@ const cohortDefinitions: CohortDefinition[] = [
     status: 'Needs targeted practice',
     type: 'orange',
     range: '41–60%',
-    topics: ['Simplifying fractions', 'Decimals'],
     pattern:
-      'Students may understand parts of a method but apply rules inconsistently. Review incorrect responses to confirm the exact misconception.',
+      'Students understand parts of the methodology but apply rules inconsistently. Review partial credit evaluations to confirm specific misconceptions.',
     action:
-      'Use guided practice, step-by-step examples, and a short follow-up assessment.',
+      'Use guided practice, misconception reviews, and short follow-up remedial assessments.',
   },
   {
     id: 'reinforce',
@@ -78,11 +78,10 @@ const cohortDefinitions: CohortDefinition[] = [
     status: 'Needs concept reinforcement',
     type: 'blue',
     range: '61–75%',
-    topics: ['Equivalent fractions', 'Algebra'],
     pattern:
-      'Students may understand basic concepts but struggle when question wording, representations, or examples change.',
+      'Students understand core concepts but encounter friction on complex multi-step questions or modified problem contexts.',
     action:
-      'Assign mixed practice questions, explanation-based tasks, and misconception checks.',
+      'Assign mixed practice assessments, explanation-based problems, and application tasks.',
   },
   {
     id: 'advanced',
@@ -90,11 +89,10 @@ const cohortDefinitions: CohortDefinition[] = [
     status: 'Performing well',
     type: 'green',
     range: '76–100%',
-    topics: ['Extension and application'],
     pattern:
-      'Students are scoring strongly in the available subject assessment. Their understanding can be checked with multi-step and application-based questions.',
+      'Students consistently meet or exceed benchmark criteria across evaluated assessments.',
     action:
-      'Provide extension activities, challenge questions, and opportunities to explain solutions to peers.',
+      'Provide extension challenges, peer-explanation opportunities, and advanced problem-solving exercises.',
   },
 ];
 
@@ -136,7 +134,31 @@ export default function CohortClustering({
           return score > 75;
         });
 
-        return { ...cohort, members };
+        const topicsSet = new Set<string>();
+        members.forEach((m) => {
+          if (cohort.id === 'advanced') {
+            (m.excelledAreas || []).forEach((t) => topicsSet.add(t));
+          } else {
+            (m.knowledgeGaps || []).forEach((t) => topicsSet.add(t));
+          }
+          (m.recentSubmissions || []).forEach((sub) => {
+            if (sub.subject === subject && sub.aiEvaluation) {
+              const evalJson = sub.aiEvaluation;
+              if (cohort.id === 'advanced' && Array.isArray(evalJson.excelledAreas)) {
+                evalJson.excelledAreas.forEach((t: string) => topicsSet.add(t));
+              } else if (Array.isArray(evalJson.knowledgeGaps)) {
+                evalJson.knowledgeGaps.forEach((t: string) => topicsSet.add(t));
+              }
+            }
+          });
+        });
+
+        const topics = Array.from(topicsSet).slice(0, 3);
+        if (topics.length === 0) {
+          topics.push(cohort.id === 'advanced' ? `Advanced ${subject} Concepts` : `${subject} Core Concepts`);
+        }
+
+        return { ...cohort, members, topics };
       }),
     [students, subject],
   );
@@ -239,11 +261,7 @@ export default function CohortClustering({
       <div className="cohort-data-notice">
         <Info size={17} />
         <p>
-          <strong>Data note:</strong> groups are currently formed using
-          each student's latest available {subject} submission score.
-          Topic suggestions and learning-pattern descriptions are
-          illustrative, not verified AI findings. Actual topic-level
-          grouping requires question-level results and learning-gap data.
+          <strong>Real-Time Cohort Grouping:</strong> Groups and focus topics are formed dynamically from each student's evaluated submissions and AI-identified knowledge gaps for {subject}.
         </p>
       </div>
 

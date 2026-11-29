@@ -9,7 +9,6 @@ import {
   ChevronDown,
   ChevronRight,
   GraduationCap,
-  Info,
 } from 'lucide-react';
 import { API_BASE_URL } from '../config/api';
 import './Analytics.css';
@@ -19,20 +18,34 @@ import StudentsList from './StudentsList';
 import LearningGapDetails from './LearningGapDetails';
 import StudentPerformanceDetails from './StudentPerformanceDetails';
 
-type GradeDistribution = {
+export type GradeDistribution = {
   A: number;
   B: number;
   C: number;
   D: number;
 };
 
-type SubjectPerformance = {
+export type SubjectPerformance = {
   subject: string;
   papersEvaluated: number;
   avgPercentage: number;
 };
 
-type AnalyticsOverview = {
+export type TrendPoint = {
+  label: string;
+  score: number;
+};
+
+export type CohortData = {
+  title: string;
+  students: number;
+  percentage: number;
+  average: number;
+  description: string;
+  color: string;
+};
+
+export type AnalyticsOverview = {
   totalStudents: number;
   totalClasses: number;
   totalAssignments: number;
@@ -41,17 +54,25 @@ type AnalyticsOverview = {
   aiAccuracy: number;
   gradeDistribution: GradeDistribution;
   subjectPerformance: SubjectPerformance[];
+  trend: TrendPoint[];
+  cohorts: CohortData[];
 };
 
-type RecentSubmission = {
+export type RecentSubmission = {
   id: string;
+  assignmentId?: string;
   subject: string;
   score: number;
   maxScore: number;
   submittedAt: string;
+  status?: string;
+  samplePaperUrl?: string;
+  feedback?: string;
+  socraticHint?: string;
+  aiEvaluation?: any;
 };
 
-type StudentAnalyticsItem = {
+export type StudentAnalyticsItem = {
   id: string;
   name: string;
   rollNumber: string;
@@ -68,182 +89,6 @@ type StudentAnalyticsItem = {
   recentSubmissions: RecentSubmission[];
 };
 
-const DEMO_STUDENTS: StudentAnalyticsItem[] = [
-  {
-    id: 'demo-student-1',
-    name: 'Aarav Sharma',
-    rollNumber: '101',
-    admissionNo: 'PA-DEMO-001',
-    className: 'Class 8',
-    sectionName: 'A',
-    parentName: 'Rajesh Sharma',
-    parentPhone: 'Demo contact',
-    testsTaken: 5,
-    avgPercentage: 88,
-    status: 'Excelling',
-    knowledgeGaps: ['Fractions and decimals'],
-    excelledAreas: ['Science', 'Mathematics'],
-    recentSubmissions: [
-      {
-        id: 'demo-sub-1',
-        subject: 'Mathematics',
-        score: 45,
-        maxScore: 50,
-        submittedAt: '2026-10-20',
-      },
-      {
-        id: 'demo-sub-2',
-        subject: 'Science',
-        score: 44,
-        maxScore: 50,
-        submittedAt: '2026-10-17',
-      },
-    ],
-  },
-  {
-    id: 'demo-student-2',
-    name: 'Ananya Reddy',
-    rollNumber: '102',
-    admissionNo: 'PA-DEMO-002',
-    className: 'Class 8',
-    sectionName: 'A',
-    parentName: 'Suresh Reddy',
-    parentPhone: 'Demo contact',
-    testsTaken: 4,
-    avgPercentage: 72,
-    status: 'Average',
-    knowledgeGaps: ['Algebraic expressions', 'Grammar'],
-    excelledAreas: ['Social Studies'],
-    recentSubmissions: [
-      {
-        id: 'demo-sub-3',
-        subject: 'Mathematics',
-        score: 34,
-        maxScore: 50,
-        submittedAt: '2026-10-21',
-      },
-      {
-        id: 'demo-sub-4',
-        subject: 'English',
-        score: 38,
-        maxScore: 50,
-        submittedAt: '2026-10-18',
-      },
-    ],
-  },
-  {
-    id: 'demo-student-3',
-    name: 'Vihaan Kumar',
-    rollNumber: '103',
-    admissionNo: 'PA-DEMO-003',
-    className: 'Class 8',
-    sectionName: 'B',
-    parentName: 'Ramesh Kumar',
-    parentPhone: 'Demo contact',
-    testsTaken: 6,
-    avgPercentage: 94,
-    status: 'Excelling',
-    knowledgeGaps: [],
-    excelledAreas: ['Mathematics', 'Science', 'Computer'],
-    recentSubmissions: [
-      { id: 'demo-sub-5', subject: 'Computer', score: 48, maxScore: 50, submittedAt: '2026-10-24' },
-      { id: 'demo-sub-6', subject: 'Mathematics', score: 47, maxScore: 50, submittedAt: '2026-10-22' },
-    ],
-  },
-  {
-    id: 'demo-student-4',
-    name: 'Saanvi Reddy',
-    rollNumber: '104',
-    admissionNo: 'PA-DEMO-004',
-    className: 'Class 8',
-    sectionName: 'B',
-    parentName: 'Prakash Reddy',
-    parentPhone: 'Demo contact',
-    testsTaken: 5,
-    avgPercentage: 81,
-    status: 'Excelling',
-    knowledgeGaps: ['Geometry'],
-    excelledAreas: ['English', 'Science'],
-    recentSubmissions: [
-      { id: 'demo-sub-7', subject: 'English', score: 43, maxScore: 50, submittedAt: '2026-10-25' },
-      { id: 'demo-sub-8', subject: 'Science', score: 40, maxScore: 50, submittedAt: '2026-10-19' },
-    ],
-  },
-  {
-    id: 'demo-student-5',
-    name: 'Arjun Varma',
-    rollNumber: '105',
-    admissionNo: 'PA-DEMO-005',
-    className: 'Class 9',
-    sectionName: 'A',
-    parentName: 'Srinivas Varma',
-    parentPhone: 'Demo contact',
-    testsTaken: 4,
-    avgPercentage: 64,
-    status: 'Average',
-    knowledgeGaps: ['Algebra', 'Physics fundamentals'],
-    excelledAreas: ['Social Studies'],
-    recentSubmissions: [
-      { id: 'demo-sub-9', subject: 'Mathematics', score: 29, maxScore: 50, submittedAt: '2026-10-23' },
-      { id: 'demo-sub-10', subject: 'Social Studies', score: 36, maxScore: 50, submittedAt: '2026-10-20' },
-    ],
-  },
-  {
-    id: 'demo-student-6',
-    name: 'Diya Sharma',
-    rollNumber: '106',
-    admissionNo: 'PA-DEMO-006',
-    className: 'Class 9',
-    sectionName: 'A',
-    parentName: 'Amit Sharma',
-    parentPhone: 'Demo contact',
-    testsTaken: 3,
-    avgPercentage: 48,
-    status: 'Needs Support',
-    knowledgeGaps: ['Fractions', 'Grammar', 'Basic science concepts'],
-    excelledAreas: ['Art'],
-    recentSubmissions: [
-      { id: 'demo-sub-11', subject: 'English', score: 22, maxScore: 50, submittedAt: '2026-10-21' },
-      { id: 'demo-sub-12', subject: 'Mathematics', score: 24, maxScore: 50, submittedAt: '2026-10-16' },
-    ],
-  },
-  {
-    id: 'demo-student-7',
-    name: 'Ishaan Patel',
-    rollNumber: '107',
-    admissionNo: 'PA-DEMO-007',
-    className: 'Class 10',
-    sectionName: 'A',
-    parentName: 'Kiran Patel',
-    parentPhone: 'Demo contact',
-    testsTaken: 0,
-    avgPercentage: 0,
-    status: 'No Tests',
-    knowledgeGaps: [],
-    excelledAreas: [],
-    recentSubmissions: [],
-  },
-  {
-    id: 'demo-student-8',
-    name: 'Mira Nair',
-    rollNumber: '108',
-    admissionNo: 'PA-DEMO-008',
-    className: 'Class 10',
-    sectionName: 'B',
-    parentName: 'Deepak Nair',
-    parentPhone: 'Demo contact',
-    testsTaken: 5,
-    avgPercentage: 57,
-    status: 'Average',
-    knowledgeGaps: ['Chemical equations', 'Reading comprehension'],
-    excelledAreas: ['Computer'],
-    recentSubmissions: [
-      { id: 'demo-sub-13', subject: 'Computer', score: 41, maxScore: 50, submittedAt: '2026-10-26' },
-      { id: 'demo-sub-14', subject: 'Science', score: 27, maxScore: 50, submittedAt: '2026-10-18' },
-    ],
-  },
-];
-
 const DEFAULT_OVERVIEW: AnalyticsOverview = {
   totalStudents: 0,
   totalClasses: 0,
@@ -253,76 +98,14 @@ const DEFAULT_OVERVIEW: AnalyticsOverview = {
   aiAccuracy: 0,
   gradeDistribution: { A: 0, B: 0, C: 0, D: 0 },
   subjectPerformance: [],
+  trend: [],
+  cohorts: [],
 };
-
-// Clearly illustrative fallback values used only when the analytics API has no student data.
-const DEMO_OVERVIEW: AnalyticsOverview = {
-  totalStudents: 8,
-  totalClasses: 3,
-  totalAssignments: 12,
-  totalSubmissions: 30,
-  avgScore: 72,
-  aiAccuracy: 96,
-  gradeDistribution: { A: 2, B: 3, C: 2, D: 1 },
-  subjectPerformance: [
-    { subject: 'Mathematics', papersEvaluated: 12, avgPercentage: 76 },
-    { subject: 'Science', papersEvaluated: 10, avgPercentage: 81 },
-    { subject: 'English', papersEvaluated: 9, avgPercentage: 74 },
-    { subject: 'Social Studies', papersEvaluated: 8, avgPercentage: 69 },
-    { subject: 'Computer', papersEvaluated: 7, avgPercentage: 88 },
-  ],
-};
-
-const SAMPLE_SUBJECTS = [
-  { subject: 'Mathematics', score: 82, color: 'purple' },
-  { subject: 'Science', score: 76, color: 'green' },
-  { subject: 'English', score: 88, color: 'orange' },
-  { subject: 'Social Studies', score: 71, color: 'blue' },
-  { subject: 'Computer', score: 91, color: 'pink' },
-];
-
-const TREND_VALUES = [58, 62, 68, 72];
-const TREND_LABELS = ['Unit Test 1', 'Unit Test 2', 'Unit Test 3', 'Midterm'];
-
-const COHORTS = [
-  {
-    title: 'High Performers',
-    students: 32,
-    percentage: 26,
-    average: 89,
-    description: 'Consistently scoring above 85%',
-    color: 'purple',
-  },
-  {
-    title: 'Steady Learners',
-    students: 48,
-    percentage: 40,
-    average: 74,
-    description: 'Performing within expected range',
-    color: 'green',
-  },
-  {
-    title: 'Needs Attention',
-    students: 28,
-    percentage: 23,
-    average: 58,
-    description: 'May benefit from extra support',
-    color: 'orange',
-  },
-  {
-    title: 'At Risk',
-    students: 13,
-    percentage: 11,
-    average: 42,
-    description: 'Requires targeted intervention',
-    color: 'red',
-  },
-];
 
 const formatScore = (score: number) =>
   `${Math.round(Number.isFinite(score) ? score : 0)}%`;
 
-function createTrendPoints(values: number[]) {
+function createTrendPoints(trendPoints: TrendPoint[]) {
   const width = 600;
   const height = 190;
   const left = 36;
@@ -332,10 +115,32 @@ function createTrendPoints(values: number[]) {
   const chartWidth = width - left - right;
   const chartHeight = height - top - bottom;
 
-  const points = values.map((value, index) => ({
-    x: left + (index / Math.max(values.length - 1, 1)) * chartWidth,
-    y: top + ((100 - value) / 100) * chartHeight,
-    value,
+  if (!trendPoints || trendPoints.length === 0) {
+    return { points: [], line: '', area: '', labels: [] };
+  }
+
+  if (trendPoints.length === 1) {
+    const y = top + ((100 - Math.min(100, Math.max(0, trendPoints[0].score))) / 100) * chartHeight;
+    return {
+      points: [
+        {
+          x: left + chartWidth / 2,
+          y,
+          value: Math.round(trendPoints[0].score),
+          label: trendPoints[0].label,
+        },
+      ],
+      line: `${left},${y} ${width - right},${y}`,
+      area: `${left},${height - bottom} ${left},${y} ${width - right},${y} ${width - right},${height - bottom}`,
+      labels: [trendPoints[0].label],
+    };
+  }
+
+  const points = trendPoints.map((item, index) => ({
+    x: left + (index / Math.max(trendPoints.length - 1, 1)) * chartWidth,
+    y: top + ((100 - Math.min(100, Math.max(0, item.score))) / 100) * chartHeight,
+    value: Math.round(item.score),
+    label: item.label,
   }));
 
   return {
@@ -344,6 +149,7 @@ function createTrendPoints(values: number[]) {
     area: `${left},${height - bottom} ${points
       .map((point) => `${point.x},${point.y}`)
       .join(' ')} ${width - right},${height - bottom}`,
+    labels: trendPoints.map((t) => t.label),
   };
 }
 
@@ -367,26 +173,7 @@ export default function Analytics({ initialView = 'analytics' }: AnalyticsProps)
   const [selectedPeriod, setSelectedPeriod] = useState('This Term');
   const [academicYear, setAcademicYear] = useState('2025–2026');
 
-
-  type SelectedStudent = {
-    id?: string;
-    name?: string;
-    rollNumber?: string;
-    admissionNo?: string;
-    className?: string;
-    sectionName?: string;
-    avgPercentage?: number;
-    recentSubmissions?: Array<{
-      id: string;
-      subject: string;
-      score: number;
-      maxScore: number;
-      submittedAt: string;
-    }>;
-  };
-
-  const [selectedStudent, setSelectedStudent] =
-    useState<SelectedStudent | null>(null);
+  const [selectedStudent, setSelectedStudent] = useState<StudentAnalyticsItem | null>(null);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [currentPage, setCurrentPage] = useState(1);
 
@@ -429,11 +216,7 @@ export default function Analytics({ initialView = 'analytics' }: AnalyticsProps)
 
         if (cancelled) return;
 
-        if (
-          overviewResponse.ok &&
-          overviewData?.success &&
-          overviewData?.stats
-        ) {
+        if (overviewResponse.ok && overviewData?.success && overviewData?.stats) {
           setOverview({
             ...DEFAULT_OVERVIEW,
             ...overviewData.stats,
@@ -441,21 +224,17 @@ export default function Analytics({ initialView = 'analytics' }: AnalyticsProps)
               ...DEFAULT_OVERVIEW.gradeDistribution,
               ...overviewData.stats.gradeDistribution,
             },
-            subjectPerformance: Array.isArray(
-              overviewData.stats.subjectPerformance,
-            )
+            subjectPerformance: Array.isArray(overviewData.stats.subjectPerformance)
               ? overviewData.stats.subjectPerformance
               : [],
+            trend: Array.isArray(overviewData.stats.trend) ? overviewData.stats.trend : [],
+            cohorts: Array.isArray(overviewData.stats.cohorts) ? overviewData.stats.cohorts : [],
           });
         } else {
           setApiError(true);
         }
 
-        if (
-          studentsResponse.ok &&
-          studentsData?.success &&
-          Array.isArray(studentsData.students)
-        ) {
+        if (studentsResponse.ok && studentsData?.success && Array.isArray(studentsData.students)) {
           setStudents(studentsData.students);
         } else {
           setStudents([]);
@@ -480,27 +259,23 @@ export default function Analytics({ initialView = 'analytics' }: AnalyticsProps)
     };
   }, [academicYear, selectedClass, selectedSection, selectedPeriod]);
 
-  const isUsingDemoData = students.length === 0;
-  const displayedStudents = isUsingDemoData ? DEMO_STUDENTS : students;
-  const displayedOverview = isUsingDemoData ? DEMO_OVERVIEW : overview;
-
   const classOptions = useMemo(
     () =>
       Array.from(
         new Set(
-          displayedStudents
+          students
             .map((student) => student.className)
             .filter(Boolean),
         ),
       ).sort(),
-    [displayedStudents],
+    [students],
   );
 
   const sectionOptions = useMemo(
     () =>
       Array.from(
         new Set(
-          displayedStudents
+          students
             .filter(
               (student) =>
                 selectedClass === 'All Classes' ||
@@ -510,23 +285,19 @@ export default function Analytics({ initialView = 'analytics' }: AnalyticsProps)
             .filter(Boolean),
         ),
       ).sort(),
-    [displayedStudents, selectedClass],
+    [students, selectedClass],
   );
 
   const subjectOptions = useMemo(() => {
-    const liveSubjects = displayedOverview.subjectPerformance
+    return overview.subjectPerformance
       .map((subject) => subject.subject)
       .filter(Boolean);
-
-    return liveSubjects.length
-      ? liveSubjects
-      : SAMPLE_SUBJECTS.map((subject) => subject.subject);
-  }, [displayedOverview.subjectPerformance]);
+  }, [overview.subjectPerformance]);
 
   const filteredStudents = useMemo(() => {
     const query = searchTerm.trim().toLowerCase();
 
-    return displayedStudents.filter((student) => {
+    return students.filter((student) => {
       const matchesSearch =
         !query ||
         student.name?.toLowerCase().includes(query) ||
@@ -560,7 +331,7 @@ export default function Analytics({ initialView = 'analytics' }: AnalyticsProps)
       );
     });
   }, [
-    displayedStudents,
+    students,
     searchTerm,
     selectedClass,
     selectedSection,
@@ -591,24 +362,24 @@ export default function Analytics({ initialView = 'analytics' }: AnalyticsProps)
     academicYear,
   ]);
 
-  const trend = useMemo(() => createTrendPoints(TREND_VALUES), []);
+  const trend = useMemo(
+    () => createTrendPoints(overview.trend || []),
+    [overview.trend],
+  );
 
+  const subjectColors = ['purple', 'green', 'orange', 'blue', 'pink'];
   const subjectChartData = useMemo(() => {
-    if (displayedOverview.subjectPerformance.length > 0) {
-      return displayedOverview.subjectPerformance.map((subject, index) => ({
-        subject: subject.subject,
-        score: Math.round(subject.avgPercentage || 0),
-        color: SAMPLE_SUBJECTS[index % SAMPLE_SUBJECTS.length].color,
-      }));
-    }
+    return overview.subjectPerformance.map((subject, index) => ({
+      subject: subject.subject,
+      score: Math.round(subject.avgPercentage || 0),
+      color: subjectColors[index % subjectColors.length],
+    }));
+  }, [overview.subjectPerformance]);
 
-    return SAMPLE_SUBJECTS;
-  }, [displayedOverview.subjectPerformance]);
-
-  const totalStudents = displayedOverview.totalStudents || displayedStudents.length;
-  const totalAssignments = displayedOverview.totalAssignments;
-  const totalSubmissions = displayedOverview.totalSubmissions;
-  const averageScore = displayedOverview.avgScore;
+  const totalStudents = overview.totalStudents || students.length;
+  const totalAssignments = overview.totalAssignments;
+  const totalSubmissions = overview.totalSubmissions;
+  const averageScore = overview.avgScore;
 
   function toggleStudent(studentId: string) {
     setSelectedIds((previous) =>
@@ -634,9 +405,9 @@ export default function Analytics({ initialView = 'analytics' }: AnalyticsProps)
   if (currentView === 'studentsList') {
     return (
       <StudentsList
-        students={displayedStudents}
+        students={students}
         onBack={() => setCurrentView('analytics')}
-        onSelectStudent={(student) => setSelectedStudent(student)}
+        onSelectStudent={(student) => setSelectedStudent(student as any)}
       />
     );
   }
@@ -664,6 +435,7 @@ export default function Analytics({ initialView = 'analytics' }: AnalyticsProps)
     return (
       <LearningGapDetails
         subject={selectedSubject === 'All Subjects' ? 'Mathematics' : selectedSubject}
+        students={filteredStudents}
         onBack={() => setCurrentView('analytics')}
       />
     );
@@ -671,7 +443,6 @@ export default function Analytics({ initialView = 'analytics' }: AnalyticsProps)
 
   return (
     <div className="analytics-page">
-      {/* Renders header and filters on both main analytics and subject analytics views */}
       {currentView === 'analytics' && (
         <header className="analytics-page-header">
           <div className="analytics-page-heading">
@@ -791,7 +562,6 @@ export default function Analytics({ initialView = 'analytics' }: AnalyticsProps)
         </div>
       )}
 
-
       {selectedSubject === 'All Subjects' ? (
         <>
           <section
@@ -823,14 +593,10 @@ export default function Analytics({ initialView = 'analytics' }: AnalyticsProps)
               </div>
               <div className="analytics-kpi-label">Assessments Assigned</div>
               <div className="analytics-kpi-value">
-                {isLoading
-                  ? '—'
-                  : totalAssignments > 0
-                    ? totalAssignments.toLocaleString()
-                    : '—'}
+                {isLoading ? '—' : totalAssignments.toLocaleString()}
               </div>
               <div className="analytics-kpi-caption">
-                {totalAssignments > 0 ? 'Reported by API' : 'Awaiting live data'}
+                {totalAssignments > 0 ? 'Dispatched assessments' : 'No assessments assigned yet'}
               </div>
             </article>
 
@@ -862,7 +628,7 @@ export default function Analytics({ initialView = 'analytics' }: AnalyticsProps)
                 {isLoading ? '—' : formatScore(averageScore)}
               </div>
               <div className="analytics-kpi-caption">
-                {isUsingDemoData ? 'Illustrative demo average' : 'Reported average'}
+                {totalSubmissions > 0 ? 'Reported average' : 'Awaiting graded submissions'}
               </div>
             </article>
           </section>
@@ -874,100 +640,102 @@ export default function Analytics({ initialView = 'analytics' }: AnalyticsProps)
                   <h2>Class Performance Trend</h2>
                   <p>Average score across completed assessments</p>
                 </div>
-                <span className="analytics-icon-button" title="Illustrative trend">
+                <span className="analytics-icon-button" title="Assessment trend">
                   <TrendingUp size={18} />
                 </span>
               </div>
 
               <div className="analytics-trend-summary">
-                <strong>Assessment performance</strong>
-                <span className="analytics-illustrative-label">
-                  <Info size={14} />
-                  Illustrative data
-                </span>
+                <strong>Real-time assessment trend</strong>
               </div>
 
-              <div className="analytics-line-chart">
-                <div className="analytics-y-axis">
-                  <span>100%</span>
-                  <span>75%</span>
-                  <span>50%</span>
-                  <span>25%</span>
-                  <span>0%</span>
-                </div>
+              {trend.points.length > 0 ? (
+                <div className="analytics-line-chart">
+                  <div className="analytics-y-axis">
+                    <span>100%</span>
+                    <span>75%</span>
+                    <span>50%</span>
+                    <span>25%</span>
+                    <span>0%</span>
+                  </div>
 
-                <svg
-                  className="analytics-trend-svg"
-                  viewBox="0 0 600 190"
-                  preserveAspectRatio="none"
-                  role="img"
-                  aria-label="Illustrative assessment averages"
-                >
-                  <defs>
-                    <linearGradient
-                      id="analyticsTrendFill"
-                      x1="0"
-                      y1="0"
-                      x2="0"
-                      y2="1"
-                    >
-                      <stop offset="0%" stopColor="#36b98b" stopOpacity="0.32" />
-                      <stop offset="100%" stopColor="#36b98b" stopOpacity="0.06" />
-                    </linearGradient>
-                  </defs>
-
-                  {[14, 53, 92, 131, 170].map((y) => (
-                    <line
-                      key={y}
-                      x1="36"
-                      y1={y}
-                      x2="588"
-                      y2={y}
-                      className="analytics-grid-line"
-                    />
-                  ))}
-
-                  <polygon points={trend.area} fill="url(#analyticsTrendFill)" />
-
-                  <polyline
-                    points={trend.line}
-                    fill="none"
-                    stroke="#159b78"
-                    strokeWidth="3"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-
-                  {trend.points.map((point, index) => (
-                    <g key={`${point.x}-${index}`}>
-                      <circle
-                        cx={point.x}
-                        cy={point.y}
-                        r="4.5"
-                        fill="#159b78"
-                        stroke="#ffffff"
-                        strokeWidth="2"
-                      />
-                      <text
-                        x={point.x}
-                        y={point.y - 12}
-                        textAnchor="middle"
-                        fill="#14785f"
-                        fontSize="11"
-                        fontWeight="700"
+                  <svg
+                    className="analytics-trend-svg"
+                    viewBox="0 0 600 190"
+                    preserveAspectRatio="none"
+                    role="img"
+                    aria-label="Assessment averages"
+                  >
+                    <defs>
+                      <linearGradient
+                        id="analyticsTrendFill"
+                        x1="0"
+                        y1="0"
+                        x2="0"
+                        y2="1"
                       >
-                        {point.value}%
-                      </text>
-                    </g>
-                  ))}
-                </svg>
+                        <stop offset="0%" stopColor="#36b98b" stopOpacity="0.32" />
+                        <stop offset="100%" stopColor="#36b98b" stopOpacity="0.06" />
+                      </linearGradient>
+                    </defs>
 
-                <div className="analytics-x-axis">
-                  {TREND_LABELS.map((label) => (
-                    <span key={label}>{label}</span>
-                  ))}
+                    {[14, 53, 92, 131, 170].map((y) => (
+                      <line
+                        key={y}
+                        x1="36"
+                        y1={y}
+                        x2="588"
+                        y2={y}
+                        className="analytics-grid-line"
+                      />
+                    ))}
+
+                    <polygon points={trend.area} fill="url(#analyticsTrendFill)" />
+
+                    <polyline
+                      points={trend.line}
+                      fill="none"
+                      stroke="#159b78"
+                      strokeWidth="3"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+
+                    {trend.points.map((point, index) => (
+                      <g key={`${point.x}-${index}`}>
+                        <circle
+                          cx={point.x}
+                          cy={point.y}
+                          r="4.5"
+                          fill="#159b78"
+                          stroke="#ffffff"
+                          strokeWidth="2"
+                        />
+                        <text
+                          x={point.x}
+                          y={point.y - 12}
+                          textAnchor="middle"
+                          fill="#14785f"
+                          fontSize="11"
+                          fontWeight="700"
+                        >
+                          {point.value}%
+                        </text>
+                      </g>
+                    ))}
+                  </svg>
+
+                  <div className="analytics-x-axis">
+                    {trend.labels.map((label, index) => (
+                      <span key={`${label}-${index}`}>{label}</span>
+                    ))}
+                  </div>
                 </div>
-              </div>
+              ) : (
+                <div className="analytics-empty-chart">
+                  No graded assessments recorded yet. Submissions graded in Scan &amp; Grade will populate this trend automatically.
+                </div>
+              )}
             </article>
 
             <article className="analytics-panel analytics-subject-panel">
@@ -976,40 +744,45 @@ export default function Analytics({ initialView = 'analytics' }: AnalyticsProps)
                   <h2>Subject-wise Average Score</h2>
                   <p>Performance comparison by subject</p>
                 </div>
-                <span className="analytics-sample-badge">
-                  {isUsingDemoData ? 'Demo data' : 'Live data'}
-                </span>
               </div>
 
-              <div className="analytics-subject-bars">
-                {subjectChartData.map((subject) => (
-                  <div className="analytics-subject-row" key={subject.subject}>
-                    <span className="analytics-subject-name">{subject.subject}</span>
-                    <div className="analytics-bar-track">
-                      <div
-                        className={`analytics-bar-fill analytics-bar-${subject.color}`}
-                        style={{
-                          width: `${Math.max(0, Math.min(100, subject.score))}%`,
-                        }}
-                      />
-                    </div>
-                    <strong>{subject.score}%</strong>
+              {subjectChartData.length > 0 ? (
+                <>
+                  <div className="analytics-subject-bars">
+                    {subjectChartData.map((subject) => (
+                      <div className="analytics-subject-row" key={subject.subject}>
+                        <span className="analytics-subject-name">{subject.subject}</span>
+                        <div className="analytics-bar-track">
+                          <div
+                            className={`analytics-bar-fill analytics-bar-${subject.color}`}
+                            style={{
+                              width: `${Math.max(0, Math.min(100, subject.score))}%`,
+                            }}
+                          />
+                        </div>
+                        <strong>{subject.score}%</strong>
+                      </div>
+                    ))}
                   </div>
-                ))}
-              </div>
 
-              <div className="analytics-subject-footer">
-                <BookOpen size={17} />
-                <span>Subject performance</span>
-                <strong>
-                  {Math.round(
-                    subjectChartData.reduce(
-                      (sum, subject) => sum + subject.score,
-                      0,
-                    ) / Math.max(subjectChartData.length, 1),
-                  )}%
-                </strong>
-              </div>
+                  <div className="analytics-subject-footer">
+                    <BookOpen size={17} />
+                    <span>Average across subjects</span>
+                    <strong>
+                      {Math.round(
+                        subjectChartData.reduce(
+                          (sum, subject) => sum + subject.score,
+                          0,
+                        ) / Math.max(subjectChartData.length, 1),
+                      )}%
+                    </strong>
+                  </div>
+                </>
+              ) : (
+                <div className="analytics-empty-chart">
+                  No subject-specific submissions evaluated yet.
+                </div>
+              )}
             </article>
           </section>
 
@@ -1019,37 +792,42 @@ export default function Analytics({ initialView = 'analytics' }: AnalyticsProps)
                 <h2>Cohort Clustering</h2>
                 <p>Student groups based on performance patterns</p>
               </div>
-              <span className="analytics-sample-badge">Illustrative data</span>
             </div>
 
-            <div className="analytics-cohort-grid">
-              {COHORTS.map((cohort) => (
-                <article
-                  className={`analytics-cohort-card analytics-cohort-${cohort.color}`}
-                  key={cohort.title}
-                >
-                  <div className="analytics-cohort-top">
-                    <span className="analytics-cohort-icon">
-                      <GraduationCap size={20} />
-                    </span>
-                    <strong>{cohort.percentage}%</strong>
-                  </div>
-                  <h3>{cohort.title}</h3>
-                  <div className="analytics-cohort-count">
-                    <strong>{cohort.students}</strong>
-                    <span>students</span>
-                  </div>
-                  <p>{cohort.description}</p>
-                  <div className="analytics-cohort-progress">
-                    <span style={{ width: `${cohort.average}%` }} />
-                  </div>
-                  <div className="analytics-cohort-average">
-                    <span>Illustrative average</span>
-                    <strong>{cohort.average}%</strong>
-                  </div>
-                </article>
-              ))}
-            </div>
+            {overview.cohorts && overview.cohorts.length > 0 && overview.cohorts.some(c => c.students > 0) ? (
+              <div className="analytics-cohort-grid">
+                {overview.cohorts.map((cohort) => (
+                  <article
+                    className={`analytics-cohort-card analytics-cohort-${cohort.color}`}
+                    key={cohort.title}
+                  >
+                    <div className="analytics-cohort-top">
+                      <span className="analytics-cohort-icon">
+                        <GraduationCap size={20} />
+                      </span>
+                      <strong>{cohort.percentage}%</strong>
+                    </div>
+                    <h3>{cohort.title}</h3>
+                    <div className="analytics-cohort-count">
+                      <strong>{cohort.students}</strong>
+                      <span>students</span>
+                    </div>
+                    <p>{cohort.description}</p>
+                    <div className="analytics-cohort-progress">
+                      <span style={{ width: `${cohort.average}%` }} />
+                    </div>
+                    <div className="analytics-cohort-average">
+                      <span>Cohort average</span>
+                      <strong>{cohort.average}%</strong>
+                    </div>
+                  </article>
+                ))}
+              </div>
+            ) : (
+              <div className="analytics-empty-chart">
+                Student cohorts will automatically form once assessments are evaluated and scored in Supabase.
+              </div>
+            )}
           </section>
 
           <section className="analytics-panel analytics-students-panel">
@@ -1059,11 +837,8 @@ export default function Analytics({ initialView = 'analytics' }: AnalyticsProps)
                 <div>
                   <h2>
                     Students in{' '}
-                    {selectedClass === 'All Classes' ? 'Class 8' : selectedClass}
-                    {' - '}
-                    {selectedSection === 'All Sections'
-                      ? 'Section A'
-                      : `Section ${selectedSection}`}
+                    {selectedClass === 'All Classes' ? 'All Classes' : selectedClass}
+                    {selectedSection !== 'All Sections' ? ` - Section ${selectedSection}` : ''}
                   </h2>
                   <p>
                     List of all students with their performance and latest
@@ -1193,7 +968,9 @@ export default function Analytics({ initialView = 'analytics' }: AnalyticsProps)
                   {paginatedStudents.length === 0 && (
                     <tr>
                       <td colSpan={8} className="analytics-empty-row">
-                        No students match the selected filters.
+                        {isLoading
+                          ? 'Loading students...'
+                          : 'No students match the selected filters or roster.'}
                       </td>
                     </tr>
                   )}
@@ -1262,7 +1039,7 @@ export default function Analytics({ initialView = 'analytics' }: AnalyticsProps)
           subject={selectedSubject}
           students={filteredStudents}
           onViewLearningGaps={() => setCurrentView('learningGaps')}
-          onSelectStudent={(student) => setSelectedStudent(student)}
+          onSelectStudent={(student) => setSelectedStudent(student as any)}
           onViewAllStudents={() => setCurrentView('studentsList')}
         />
       )}

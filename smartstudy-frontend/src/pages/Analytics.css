@@ -832,6 +832,21 @@
   color: #64748b !important;
 }
 
+.analytics-empty-chart {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  min-height: 140px;
+  padding: 24px;
+  color: #64748b;
+  font-size: 13px;
+  background: #f8fafc;
+  border: 1px dashed #cbd5e1;
+  border-radius: 8px;
+  margin: 12px 0;
+}
+
 /* Responsive adjustments */
 
 @media (max-width: 1100px) {

@@ -1,4 +1,3 @@
-
 import { useMemo, useState } from 'react';
 import {
   ChevronRight,
@@ -25,8 +24,8 @@ type Assessment = {
   score: number;
   maxScore: number;
   topic: string;
+  aiEvaluation?: any;
 };
-
 
 type AnswerAnalysisQuestion = {
   questionNo: number;
@@ -39,74 +38,6 @@ type AnswerAnalysisQuestion = {
   maxMarks: number;
   status: 'Correct' | 'Partially Correct' | 'Incorrect' | 'Unattempted';
 };
-
-const answerTemplates: Record<string, Array<{
-  topic: string;
-  question: string;
-  studentAnswer: string;
-  correctAnswer: string;
-  missed: string;
-}>> = {
-  Mathematics: [
-    { topic: 'Fractions', question: 'Add 2/3 and 1/6.', studentAnswer: '2/3 + 1/6 = 3/9 = 1/3', correctAnswer: '2/3 = 4/6; 4/6 + 1/6 = 5/6.', missed: 'The denominators must be made equal before adding. The numerator and denominator should not both be added directly.' },
-    { topic: 'Fractions', question: 'Find 3/4 of 28.', studentAnswer: '28 ÷ 4 = 7; 7 × 3 = 21.', correctAnswer: '3/4 × 28 = 84/4 = 21.', missed: 'The method is correct. Show the multiplication as a fraction to make the working clearer.' },
-    { topic: 'Decimals', question: 'Write 0.75 as a fraction in simplest form.', studentAnswer: '75/100', correctAnswer: '75/100 = 3/4.', missed: 'The fraction is equivalent, but it has not been simplified using the common factor 25.' },
-    { topic: 'Algebra', question: 'Solve: 3x + 5 = 20.', studentAnswer: '3x = 20 + 5; x = 25/3', correctAnswer: '3x = 20 - 5 = 15; x = 5.', missed: 'When moving +5 to the other side, subtract 5 rather than add it.' },
-  ],
-  Science: [
-    { topic: 'Force and Motion', question: 'Define force and mention its SI unit.', studentAnswer: 'A push or pull.', correctAnswer: 'Force is a push or pull that can change an object’s state of motion or shape. Its SI unit is the newton (N).', missed: 'The definition is present, but the effect of force and its SI unit are missing.' },
-    { topic: 'Electricity', question: 'What is an electric circuit?', studentAnswer: 'A path for electricity.', correctAnswer: 'A closed conducting path through which electric current flows.', missed: 'Mention that the path must be closed for current to flow.' },
-    { topic: 'Light', question: 'State the law of reflection.', studentAnswer: 'Light bounces back from a surface.', correctAnswer: 'The angle of incidence equals the angle of reflection; the incident ray, reflected ray and normal lie in the same plane.', missed: 'The response gives the general idea but omits the equality of the two angles.' },
-    { topic: 'Scientific reasoning', question: 'Why should an experiment be repeated?', studentAnswer: 'To check the result again.', correctAnswer: 'Repeating an experiment helps verify results, identify anomalies and improve reliability.', missed: 'Explain reliability and how repeated trials help identify unusual results.' },
-  ],
-  English: [
-    { topic: 'Grammar', question: 'Change to past tense: “She writes a letter.”', studentAnswer: 'She write a letter yesterday.', correctAnswer: 'She wrote a letter.', missed: 'Use the irregular past-tense form “wrote”; do not use “write” with a past-time reference.' },
-    { topic: 'Reading comprehension', question: 'State the main idea of the passage.', studentAnswer: 'It is about trees.', correctAnswer: 'A concise sentence explaining the passage’s central message about the importance of trees.', missed: 'The answer identifies the topic but does not explain the central message.' },
-    { topic: 'Sentence construction', question: 'Write a sentence using “although”.', studentAnswer: 'Although it was raining.', correctAnswer: 'Although it was raining, we went to school.', missed: 'The response is a dependent clause. Add a main clause to make it a complete sentence.' },
-    { topic: 'Vocabulary', question: 'Give a synonym for “rapid”.', studentAnswer: 'Fast', correctAnswer: 'Fast / quick / swift.', missed: 'No major gap. The synonym is correct.' },
-  ],
-  'Social Studies': [
-    { topic: 'Maps', question: 'What is the purpose of a map scale?', studentAnswer: 'It shows the size of a map.', correctAnswer: 'A map scale represents the relationship between a distance on the map and the corresponding real-world distance.', missed: 'Explain the relationship between map distance and actual ground distance.' },
-    { topic: 'Geography', question: 'Differentiate weather and climate.', studentAnswer: 'Both tell about temperature.', correctAnswer: 'Weather is the short-term condition of the atmosphere; climate is the long-term average pattern of weather in a region.', missed: 'The answer needs the time-scale distinction: short-term conditions versus long-term patterns.' },
-    { topic: 'Civics', question: 'Why are rules important in a democracy?', studentAnswer: 'They control people.', correctAnswer: 'Rules and laws protect rights, maintain order and ensure fair treatment under established procedures.', missed: 'Include fairness, protection of rights and maintenance of order.' },
-    { topic: 'History', question: 'What is a historical source?', studentAnswer: 'Something from history.', correctAnswer: 'A document, object, image or oral account that provides evidence about the past.', missed: 'Give examples and explain that sources provide evidence about the past.' },
-  ],
-  'Computer Science': [
-    { topic: 'Programming fundamentals', question: 'What is an algorithm?', studentAnswer: 'A computer program.', correctAnswer: 'A finite, ordered set of clear steps used to solve a problem or perform a task.', missed: 'An algorithm is a step-by-step method, not necessarily a computer program.' },
-    { topic: 'Conditional statements', question: 'When is an if statement used?', studentAnswer: 'To repeat code.', correctAnswer: 'An if statement executes a block of code when a specified condition is true.', missed: 'The response confuses selection with repetition. Explain condition-based execution.' },
-    { topic: 'Debugging', question: 'What is debugging?', studentAnswer: 'Writing code.', correctAnswer: 'The process of finding, analysing and fixing errors in a program.', missed: 'Mention identifying and correcting errors rather than writing code.' },
-    { topic: 'Data', question: 'What is a variable?', studentAnswer: 'A value.', correctAnswer: 'A named storage location used to hold a value that can change during program execution.', missed: 'Explain that a variable is a named storage location.' },
-  ],
-};
-
-function buildMockAnswerAnalysis(assessment: Assessment): AnswerAnalysisQuestion[] {
-  const templates = answerTemplates[assessment.subject] || answerTemplates.Mathematics;
-  const targetMarks = Math.max(0, Math.min(100, Math.round((assessment.score / Math.max(assessment.maxScore, 1)) * 100)));
-  let remainingMarks = targetMarks;
-
-  return Array.from({ length: 20 }, (_, index) => {
-    const template = templates[index % templates.length];
-    const marksObtained = Math.min(5, remainingMarks);
-    remainingMarks -= marksObtained;
-    const status: AnswerAnalysisQuestion['status'] = marksObtained === 5
-      ? 'Correct'
-      : marksObtained > 0
-        ? 'Partially Correct'
-        : index % 5 === 4
-          ? 'Unattempted'
-          : 'Incorrect';
-
-    return {
-      questionNo: index + 1,
-      ...template,
-      studentAnswer: status === 'Correct' ? template.correctAnswer : status === 'Unattempted' ? '' : template.studentAnswer,
-      missed: status === 'Correct' ? 'No major concept was missed. The response includes the expected key points.' : template.missed,
-      marksObtained,
-      maxMarks: 5,
-      status,
-    };
-  });
-}
 
 type RemedialPlan = {
   id: string;
@@ -130,204 +61,25 @@ type Props = {
     className?: string;
     sectionName?: string;
     avgPercentage?: number;
+    knowledgeGaps?: string[];
+    excelledAreas?: string[];
     recentSubmissions?: Array<{
       id: string;
+      assignmentId?: string;
       subject: string;
       score: number;
       maxScore: number;
       submittedAt: string;
+      status?: string;
+      samplePaperUrl?: string;
+      feedback?: string;
+      socraticHint?: string;
+      aiEvaluation?: any;
     }>;
   };
   onNavigateToAnalytics: () => void;
   onNavigateToSubjectAnalytics: () => void;
 };
-
-const sampleAssessments: Assessment[] = [
-  {
-    id: '1',
-    title: 'Unit Test 1',
-    subject: 'Mathematics',
-    subjectId: 'MATH-08',
-    type: 'Test',
-    dueDate: '01 Aug 2025',
-    submissionDate: '01 Aug 2025',
-    score: 55,
-    maxScore: 100,
-    topic: 'Fractions',
-  },
-  {
-    id: '2',
-    title: 'Unit Test 2',
-    subject: 'Science',
-    subjectId: 'SCI-08',
-    type: 'Test',
-    dueDate: '16 Aug 2025',
-    submissionDate: '16 Aug 2025',
-    score: 88,
-    maxScore: 100,
-    topic: 'Force and Motion',
-  },
-  {
-    id: '3',
-    title: 'Worksheet 1',
-    subject: 'English',
-    subjectId: 'ENG-08',
-    type: 'Worksheet',
-    dueDate: '01 Sep 2025',
-    submissionDate: '01 Sep 2025',
-    score: 38,
-    maxScore: 100,
-    topic: 'Grammar',
-  },
-  {
-    id: '4',
-    title: 'Worksheet 2',
-    subject: 'Social Studies',
-    subjectId: 'SST-08',
-    type: 'Worksheet',
-    dueDate: '10 Sep 2025',
-    submissionDate: '10 Sep 2025',
-    score: 28,
-    maxScore: 100,
-    topic: 'Maps',
-  },
-  {
-    id: '5',
-    title: 'Midterm',
-    subject: 'Mathematics',
-    subjectId: 'MATH-08',
-    type: 'Test',
-    dueDate: '20 Sep 2025',
-    submissionDate: '20 Sep 2025',
-    score: 18,
-    maxScore: 100,
-    topic: 'Adding unlike fractions',
-  },
-  {
-    id: '6',
-    title: 'Science Assessment',
-    subject: 'Science',
-    subjectId: 'SCI-08',
-    type: 'Assessment',
-    dueDate: '25 Sep 2025',
-    submissionDate: '25 Sep 2025',
-    score: 76,
-    maxScore: 100,
-    topic: 'Electricity',
-  },
-];
-
-const sampleSubjectScores = [
-  { subject: 'Mathematics', score: 45, color: '#f87171' },
-  { subject: 'Science', score: 82, color: '#34d399' },
-  { subject: 'English', score: 68, color: '#fbbf24' },
-  { subject: 'Social Studies', score: 72, color: '#60a5fa' },
-  { subject: 'Computer Science', score: 88, color: '#34d399' },
-];
-
-const sampleTopicGaps: Record<string, string[]> = {
-  Mathematics: [
-    'Adding unlike fractions',
-    'Equivalent fractions',
-    'Fraction word problems',
-    'Basic algebra',
-  ],
-  Science: [
-    'Force and Motion',
-    'Electricity',
-    'Scientific reasoning',
-    'Interpreting experiments',
-  ],
-  English: [
-    'Grammar',
-    'Reading comprehension',
-    'Sentence construction',
-    'Vocabulary',
-  ],
-  'Social Studies': [
-    'Maps',
-    'Geography concepts',
-    'Historical timelines',
-    'Civics',
-  ],
-  'Computer Science': [
-    'Programming fundamentals',
-    'Conditional statements',
-    'Algorithms',
-    'Debugging',
-  ],
-};
-
-// Demonstration-only topic scores for the visual prototype.
-// Replace this fixture with topic-level API data when that endpoint is available.
-const sampleTopicPerformance: Record<string, Array<{ topic: string; score: number; questions: number }>> = {
-  Mathematics: [
-    { topic: 'Adding unlike fractions', score: 45, questions: 10 },
-    { topic: 'Equivalent fractions', score: 72, questions: 8 },
-    { topic: 'Fraction word problems', score: 38, questions: 10 },
-    { topic: 'Basic algebra', score: 58, questions: 6 },
-  ],
-  Science: [
-    { topic: 'Force and Motion', score: 72, questions: 10 },
-    { topic: 'Electricity', score: 84, questions: 8 },
-    { topic: 'Scientific reasoning', score: 48, questions: 10 },
-    { topic: 'Interpreting experiments', score: 62, questions: 8 },
-  ],
-  English: [
-    { topic: 'Grammar', score: 45, questions: 10 },
-    { topic: 'Reading comprehension', score: 38, questions: 8 },
-    { topic: 'Sentence construction', score: 52, questions: 10 },
-    { topic: 'Vocabulary', score: 76, questions: 6 },
-  ],
-  'Social Studies': [
-    { topic: 'Maps', score: 62, questions: 8 },
-    { topic: 'Geography concepts', score: 48, questions: 10 },
-    { topic: 'Historical timelines', score: 72, questions: 8 },
-    { topic: 'Civics', score: 58, questions: 6 },
-  ],
-  'Computer Science': [
-    { topic: 'Programming fundamentals', score: 88, questions: 10 },
-    { topic: 'Conditional statements', score: 72, questions: 8 },
-    { topic: 'Algorithms', score: 62, questions: 10 },
-    { topic: 'Debugging', score: 38, questions: 6 },
-  ],
-};
-
-const getTopicStatus = (score: number) =>
-  score >= 70 ? 'Strong' : score >= 40 ? 'Moderate' : 'Needs Support';
-
-const initialPlans: RemedialPlan[] = [
-  {
-    id: 'plan-1',
-    topic: 'Adding unlike fractions',
-    subject: 'Mathematics',
-    generatedOn: '18 Oct 2026',
-    content: 'Practice Worksheet (10 questions)',
-    format: 'Short Answer',
-    questions: 10,
-    status: 'Generated',
-  },
-  {
-    id: 'plan-2',
-    topic: 'Equivalent fractions',
-    subject: 'Mathematics',
-    generatedOn: '18 Oct 2026',
-    content: 'Concept Practice (5 questions)',
-    format: 'MCQ',
-    questions: 5,
-    status: 'Generated',
-  },
-  {
-    id: 'plan-3',
-    topic: 'Force and Motion',
-    subject: 'Science',
-    generatedOn: '19 Oct 2026',
-    content: 'Science Practice (8 questions)',
-    format: 'Short Answer',
-    questions: 8,
-    status: 'Generated',
-  },
-];
 
 const questionFormats = [
   'MCQ',
@@ -366,7 +118,7 @@ export default function StudentPerformanceDetails({
     | 'remedialPlan'
   >('overview');
 
-  const [plans, setPlans] = useState<RemedialPlan[]>(initialPlans);
+  const [plans, setPlans] = useState<RemedialPlan[]>([]);
   const [showPlanModal, setShowPlanModal] = useState(false);
   const [selectedTopic, setSelectedTopic] = useState('');
   const [selectedFormat, setSelectedFormat] = useState('MCQ');
@@ -379,34 +131,146 @@ export default function StudentPerformanceDetails({
   const [selectedAnalysisAssessmentId, setSelectedAnalysisAssessmentId] = useState('');
   const [selectedTopicSubject] = useState(subjectSpecific ? subject : 'All Subjects');
 
-
-  const studentName = student?.name || 'R. Sharma';
-  const rollNo = student?.rollNumber || '001';
-  const admissionNo = student?.admissionNo || 'ADM001';
-  const className = student?.className || 'Class 8';
+  const studentName = student?.name || 'Student';
+  const rollNo = student?.rollNumber || '—';
+  const admissionNo = student?.admissionNo || '—';
+  const className = student?.className || 'Class 10';
   const sectionName = student?.sectionName || 'Section A';
 
+  // Real assessments mapped directly from the student's evaluated submissions
+  const assessments: Assessment[] = useMemo(() => {
+    const rawSubs = student?.recentSubmissions || [];
+    const mapped = rawSubs.map((submission, index) => {
+      const subj = submission.subject || 'General';
+      return {
+        id: submission.id || `sub-${index}`,
+        title: `${subj} Assessment`,
+        subject: subj,
+        subjectId: subj.toUpperCase().replace(/\s+/g, '-'),
+        type: 'Assessment',
+        dueDate: '—',
+        submissionDate: submission.submittedAt
+          ? new Date(submission.submittedAt).toLocaleDateString()
+          : '—',
+        score: Number(submission.score ?? 0),
+        maxScore: Number(submission.maxScore || 40),
+        topic: subj,
+        aiEvaluation: submission.aiEvaluation,
+      };
+    });
+
+    return subjectSpecific ? mapped.filter((item) => item.subject === subject) : mapped;
+  }, [student?.recentSubmissions, subject, subjectSpecific]);
+
+  // Real topic gaps derived from student records & submission AI evaluations
   const availableTopics = useMemo(() => {
-    if (subjectSpecific) {
-      return sampleTopicGaps[subject] || [
-        `Concepts requiring improvement in ${subject}`,
-        `${subject} practice`,
-      ];
-    }
+    const gaps = new Set<string>();
+    (student?.knowledgeGaps || []).forEach((g) => gaps.add(g));
+    (student?.recentSubmissions || []).forEach((sub) => {
+      if (sub.aiEvaluation?.knowledgeGaps && Array.isArray(sub.aiEvaluation.knowledgeGaps)) {
+        sub.aiEvaluation.knowledgeGaps.forEach((g: string) => gaps.add(g));
+      }
+    });
 
-    return Object.values(sampleTopicGaps).flat();
-  }, [subject, subjectSpecific]);
+    if (gaps.size > 0) return Array.from(gaps);
+    return subjectSpecific
+      ? [`${subject} Core Concepts`]
+      : ['General Assessment Concepts'];
+  }, [student?.knowledgeGaps, student?.recentSubmissions, subject, subjectSpecific]);
 
+  // Real excelled areas from student evaluation records
+  const excelledAreas = useMemo(() => {
+    const areas = new Set<string>();
+    (student?.excelledAreas || []).forEach((a) => areas.add(a));
+    (student?.recentSubmissions || []).forEach((sub) => {
+      if (sub.aiEvaluation?.excelledAreas && Array.isArray(sub.aiEvaluation.excelledAreas)) {
+        sub.aiEvaluation.excelledAreas.forEach((a: string) => areas.add(a));
+      }
+    });
+    return Array.from(areas);
+  }, [student?.excelledAreas, student?.recentSubmissions]);
+
+  // Real subject score breakdown derived from recentSubmissions
+  const subjectScores = useMemo(() => {
+    const subjMap: Record<string, { totalScore: number; maxScore: number }> = {};
+    (student?.recentSubmissions || []).forEach((s) => {
+      const subj = s.subject || 'General';
+      if (!subjMap[subj]) subjMap[subj] = { totalScore: 0, maxScore: 0 };
+      subjMap[subj].totalScore += Number(s.score || 0);
+      subjMap[subj].maxScore += Number(s.maxScore || 40);
+    });
+
+    return Object.entries(subjMap).map(([subjName, stats]) => {
+      const pct = stats.maxScore > 0 ? Math.round((stats.totalScore / stats.maxScore) * 100) : 0;
+      return {
+        subject: subjName,
+        score: pct,
+        color: pct >= 70 ? '#34d399' : pct >= 40 ? '#fbbf24' : '#f87171',
+      };
+    });
+  }, [student?.recentSubmissions]);
+
+  // Real topic-wise performance derived from evaluated topics
   const topicPerformanceRows = useMemo(() => {
-    const subjects = subjectSpecific ? [subject] : Object.keys(sampleTopicPerformance);
-    return subjects.flatMap((subjectName) =>
-      (sampleTopicPerformance[subjectName] || []).map((item) => ({
-        ...item,
-        subject: subjectName,
-        status: getTopicStatus(item.score),
-      })),
-    );
-  }, [subject, subjectSpecific]);
+    const rows: Array<{ subject: string; topic: string; score: number; questions: number; status: 'Strong' | 'Moderate' | 'Needs Support' }> = [];
+    const seenTopics = new Set<string>();
+
+    (student?.recentSubmissions || []).forEach((sub) => {
+      const subj = sub.subject || 'General';
+      const evalJson = sub.aiEvaluation;
+
+      if (evalJson?.questionEvaluations && Array.isArray(evalJson.questionEvaluations)) {
+        evalJson.questionEvaluations.forEach((q: any) => {
+          const tName = q.benchmarkKey || `${subj} Question ${q.questionNo || 1}`;
+          if (!seenTopics.has(tName)) {
+            seenTopics.add(tName);
+            const earned = Number(q.earnedMarks ?? 0);
+            const total = Number(q.marks || 5);
+            const pct = total > 0 ? Math.round((earned / total) * 100) : 0;
+            rows.push({
+              subject: subj,
+              topic: tName,
+              score: pct,
+              questions: 1,
+              status: pct >= 70 ? 'Strong' : pct >= 40 ? 'Moderate' : 'Needs Support',
+            });
+          }
+        });
+      }
+
+      if (evalJson?.knowledgeGaps && Array.isArray(evalJson.knowledgeGaps)) {
+        evalJson.knowledgeGaps.forEach((gap: string) => {
+          if (!seenTopics.has(gap)) {
+            seenTopics.add(gap);
+            rows.push({
+              subject: subj,
+              topic: gap,
+              score: 35,
+              questions: 1,
+              status: 'Needs Support',
+            });
+          }
+        });
+      }
+
+      if (evalJson?.excelledAreas && Array.isArray(evalJson.excelledAreas)) {
+        evalJson.excelledAreas.forEach((area: string) => {
+          if (!seenTopics.has(area)) {
+            seenTopics.add(area);
+            rows.push({
+              subject: subj,
+              topic: area,
+              score: 88,
+              questions: 1,
+              status: 'Strong',
+            });
+          }
+        });
+      }
+    });
+
+    return subjectSpecific ? rows.filter((r) => r.subject === subject) : rows;
+  }, [student?.recentSubmissions, subject, subjectSpecific]);
 
   const topicPerformanceSummary = useMemo(() => {
     const total = topicPerformanceRows.length;
@@ -419,44 +283,17 @@ export default function StudentPerformanceDetails({
     return { total, strong, moderate, needsSupport, average };
   }, [topicPerformanceRows]);
 
-  const assessments = useMemo(() => {
-    const actualStudentAssessments =
-      student?.recentSubmissions?.map((submission, index) => ({
-        id: submission.id || `student-${index}`,
-        title: `${submission.subject} Assessment`,
-        subject: submission.subject,
-        subjectId: submission.subject
-          .toUpperCase()
-          .replace(/\s+/g, '-'),
-        type: 'Assessment',
-        dueDate: '—',
-        submissionDate: submission.submittedAt
-          ? new Date(submission.submittedAt).toLocaleDateString()
-          : '—',
-        score: submission.score,
-        maxScore: submission.maxScore || 100,
-        topic: submission.subject,
-      })) || [];
+  const normalizedAssessments = useMemo(() => {
+    return assessments.map((assessment) => ({
+      ...assessment,
+      percentage: Math.round(
+        (assessment.score / Math.max(assessment.maxScore, 1)) * 100,
+      ),
+    }));
+  }, [assessments]);
 
-    const source =
-      actualStudentAssessments.length > 0
-        ? actualStudentAssessments
-        : sampleAssessments;
-
-    return subjectSpecific
-      ? source.filter((item) => item.subject === subject)
-      : source;
-  }, [student?.recentSubmissions, subject, subjectSpecific]);
-
-  const normalizedAssessments = assessments.map((assessment) => ({
-    ...assessment,
-    percentage: Math.round(
-      (assessment.score / Math.max(assessment.maxScore, 1)) * 100,
-    ),
-  }));
-
-  const subjectAverage =
-    normalizedAssessments.length > 0
+  const subjectAverage = useMemo(() => {
+    return normalizedAssessments.length > 0
       ? Math.round(
           normalizedAssessments.reduce(
             (total, assessment) => total + assessment.percentage,
@@ -464,14 +301,12 @@ export default function StudentPerformanceDetails({
           ) / normalizedAssessments.length,
         )
       : null;
+  }, [normalizedAssessments]);
 
   const overallAverage =
-    student?.avgPercentage != null
-      ? Math.round(student.avgPercentage)
-      : 45;
+    student?.avgPercentage != null ? Math.round(student.avgPercentage) : null;
 
-  const displayAverage =
-    subjectSpecific ? subjectAverage : overallAverage;
+  const displayAverage = subjectSpecific ? subjectAverage : overallAverage;
 
   const latestAssessment = normalizedAssessments.length
     ? [...normalizedAssessments].sort(
@@ -492,23 +327,78 @@ export default function StudentPerformanceDetails({
   const selectedAnalysisAssessment =
     analysisAssessments.find((assessment) => assessment.id === selectedAnalysisAssessmentId) ||
     analysisAssessments[0] || null;
-  const answerAnalysisQuestions = selectedAnalysisAssessment
-    ? buildMockAnswerAnalysis(selectedAnalysisAssessment)
-    : [];
-  const answerAnalysisSummary = answerAnalysisQuestions.reduce(
-    (summary, question) => {
-      summary.marksObtained += question.marksObtained;
-      summary.maxMarks += question.maxMarks;
-      summary[question.status] += 1;
-      return summary;
-    },
-    { marksObtained: 0, maxMarks: 0, Correct: 0, 'Partially Correct': 0, Incorrect: 0, Unattempted: 0 },
-  );
-  // Answer Analysis focuses only on responses that need correction or review.
-  const answerAnalysisWrongQuestions = answerAnalysisQuestions.filter(
-    (question) => question.status !== 'Correct',
-  );
 
+  // Real question-level evaluation data from the live AI evaluation JSON
+  const answerAnalysisQuestions: AnswerAnalysisQuestion[] = useMemo(() => {
+    if (!selectedAnalysisAssessment) return [];
+
+    const evals = selectedAnalysisAssessment.aiEvaluation?.questionEvaluations;
+    if (Array.isArray(evals) && evals.length > 0) {
+      return evals.map((q: any, idx: number) => {
+        const qNum = Number(q.questionNo || idx + 1);
+        const marksObtained = Number(q.earnedMarks ?? 0);
+        const maxMarks = Number(q.marks || 5);
+        const status: AnswerAnalysisQuestion['status'] =
+          marksObtained >= maxMarks
+            ? 'Correct'
+            : marksObtained > 0
+              ? 'Partially Correct'
+              : !q.studentAnswerSnippet
+                ? 'Unattempted'
+                : 'Incorrect';
+
+        return {
+          questionNo: qNum,
+          topic: q.benchmarkKey || selectedAnalysisAssessment.subject,
+          question: q.benchmarkKey || `Question ${qNum}`,
+          studentAnswer: q.studentAnswerSnippet || 'No answer submitted.',
+          correctAnswer: q.feedback || 'Expected benchmark solution',
+          missed: q.reasoning || q.feedback || 'Review fundamental concepts',
+          marksObtained,
+          maxMarks,
+          status,
+        };
+      });
+    }
+
+    if (selectedAnalysisAssessment.score != null) {
+      const earned = selectedAnalysisAssessment.score;
+      const total = selectedAnalysisAssessment.maxScore;
+      const status: AnswerAnalysisQuestion['status'] =
+        earned >= total * 0.8 ? 'Correct' : earned > 0 ? 'Partially Correct' : 'Incorrect';
+      return [
+        {
+          questionNo: 1,
+          topic: selectedAnalysisAssessment.subject,
+          question: `Evaluation - ${selectedAnalysisAssessment.subject}`,
+          studentAnswer: selectedAnalysisAssessment.aiEvaluation?.ocrText || 'Handwriting evaluated by AI',
+          correctAnswer: selectedAnalysisAssessment.aiEvaluation?.feedback || 'Evaluated against benchmark rubric',
+          missed: selectedAnalysisAssessment.aiEvaluation?.knowledgeGaps?.join(', ') || 'See AI feedback',
+          marksObtained: earned,
+          maxMarks: total,
+          status,
+        },
+      ];
+    }
+
+    return [];
+  }, [selectedAnalysisAssessment]);
+
+  const answerAnalysisSummary = useMemo(() => {
+    return answerAnalysisQuestions.reduce(
+      (summary, question) => {
+        summary.marksObtained += question.marksObtained;
+        summary.maxMarks += question.maxMarks;
+        summary[question.status] += 1;
+        return summary;
+      },
+      { marksObtained: 0, maxMarks: 0, Correct: 0, 'Partially Correct': 0, Incorrect: 0, Unattempted: 0 },
+    );
+  }, [answerAnalysisQuestions]);
+
+  const answerAnalysisWrongQuestions = useMemo(() => {
+    return answerAnalysisQuestions.filter((question) => question.status !== 'Correct');
+  }, [answerAnalysisQuestions]);
 
   const openPlanModal = () => {
     setSelectedTopic(availableTopics[0] || '');
@@ -549,9 +439,7 @@ export default function StudentPerformanceDetails({
   const assignPlan = (planId: string) => {
     setPlans((previousPlans) =>
       previousPlans.map((plan) =>
-        plan.id === planId
-          ? { ...plan, status: 'Assigned' }
-          : plan,
+        plan.id === planId ? { ...plan, status: 'Assigned' } : plan,
       ),
     );
   };
@@ -608,7 +496,7 @@ export default function StudentPerformanceDetails({
         </div>
       </div>
 
-      {/* Student Profile */}
+      {/* Student Profile Banner */}
       <div className="spd-profile-banner">
         <div className="spd-profile-info">
           <div className="spd-avatar">
@@ -660,9 +548,7 @@ export default function StudentPerformanceDetails({
                   : 'spd-text-orange'
               }
             >
-              {latestAssessment
-                ? `${latestAssessment.percentage}%`
-                : '—'}
+              {latestAssessment ? `${latestAssessment.percentage}%` : '—'}
             </strong>
           </div>
 
@@ -672,11 +558,11 @@ export default function StudentPerformanceDetails({
               <AlertTriangle size={15} />
               {displayAverage == null
                 ? 'No Data'
-                : displayAverage >= 85
+                : displayAverage >= 80
                   ? 'Excelling'
                   : displayAverage >= 60
                     ? 'Average'
-                    : 'At Risk'}
+                    : 'Needs Support'}
             </strong>
           </div>
         </div>
@@ -731,13 +617,12 @@ export default function StudentPerformanceDetails({
                 </div>
               ) : (
                 <p className="spd-empty-state">
-                  No assessment data is available for {subject}.
+                  No completed assessment data recorded for {studentName}.
                 </p>
               )}
             </div>
 
-            {/* Class teachers can compare every subject.
-                Subject teachers see only the selected subject. */}
+            {/* Class teachers subject breakdown */}
             {isClassTeacher && !subjectSpecific && (
               <div className="spd-panel">
                 <div className="spd-panel-header">
@@ -752,20 +637,24 @@ export default function StudentPerformanceDetails({
                   <div className="spd-subject-table-header">
                     <span>Subject</span><span>Average Score</span>
                   </div>
-                  {sampleSubjectScores.map((item) => (
-                    <div className="spd-subject-row" key={item.subject}>
-                      <span>{item.subject}</span>
-                      <div className="spd-subject-progress-wrap">
-                        <div className="spd-subject-track">
-                          <div
-                            className="spd-subject-fill"
-                            style={{ width: `${item.score}%`, background: item.color }}
-                          />
+                  {subjectScores.length > 0 ? (
+                    subjectScores.map((item) => (
+                      <div className="spd-subject-row" key={item.subject}>
+                        <span>{item.subject}</span>
+                        <div className="spd-subject-progress-wrap">
+                          <div className="spd-subject-track">
+                            <div
+                              className="spd-subject-fill"
+                              style={{ width: `${item.score}%`, background: item.color }}
+                            />
+                          </div>
+                          <strong>{item.score}%</strong>
                         </div>
-                        <strong>{item.score}%</strong>
                       </div>
-                    </div>
-                  ))}
+                    ))
+                  ) : (
+                    <p className="spd-empty-state">No graded subjects yet.</p>
+                  )}
                 </div>
               </div>
             )}
@@ -783,8 +672,11 @@ export default function StudentPerformanceDetails({
               <div className="spd-insights-section">
                 <h4 className="spd-green-title"><CheckCircle2 size={15} /> Strengths</h4>
                 <ul>
-                  <li>Completed assessment attempts are available for review.</li>
-                  <li>Review successful answers to reinforce understanding.</li>
+                  {excelledAreas.length > 0 ? (
+                    excelledAreas.map((area) => <li key={area}>{area}</li>)
+                  ) : (
+                    <li>No strengths evaluated yet.</li>
+                  )}
                 </ul>
               </div>
 
@@ -799,7 +691,7 @@ export default function StudentPerformanceDetails({
             </div>
           </div>
 
-          {/* Recent Assessments */}
+          {/* Recent Assessments Table */}
           <div className="spd-panel spd-table-panel">
             <div className="spd-panel-header space-between">
               <div>
@@ -834,7 +726,7 @@ export default function StudentPerformanceDetails({
                     </tr>
                   ))}
                   {!normalizedAssessments.length && (
-                    <tr><td colSpan={9}>No assessments found for this subject.</td></tr>
+                    <tr><td colSpan={9} className="spd-empty-state">No assessments found for this student.</td></tr>
                   )}
                 </tbody>
               </table>
@@ -853,15 +745,16 @@ export default function StudentPerformanceDetails({
                 <div className="spd-feedback-row">
                   <span className="spd-fb-label">Feedback</span>
                   <p>
-                    Review the student's answers and identify the steps or concepts
-                    that need additional practice.
+                    {latestAssessment?.aiEvaluation?.feedback ||
+                     latestAssessment?.aiEvaluation?.knowledgeGaps?.join('. ') ||
+                     "Review the student's evaluated answer sheets in Scan & Grade for targeted feedback."}
                   </p>
                 </div>
                 <div className="spd-feedback-row">
                   <span className="spd-fb-label">Teaching Hint</span>
                   <p>
-                    Choose a topic gap and generate a focused practice assessment
-                    for the student.
+                    {latestAssessment?.aiEvaluation?.socraticHint ||
+                     "Select identified topic gaps to generate AI-assisted remedial worksheets."}
                   </p>
                 </div>
               </div>
@@ -916,24 +809,17 @@ export default function StudentPerformanceDetails({
                       </tr>
                     ))}
                     {!currentPlans.length && (
-                      <tr><td colSpan={4}>No remedial plans have been generated for this subject.</td></tr>
+                      <tr><td colSpan={4} className="spd-empty-state">No remedial plans generated yet. Select a topic gap to create one.</td></tr>
                     )}
                   </tbody>
                 </table>
-              </div>
-
-              <div className="spd-note-box">
-                <span>
-                  Plans generated here are currently held in page state. Backend persistence
-                  and assessment generation require the corresponding API integration.
-                </span>
               </div>
             </div>
           </div>
         </>
       )}
 
-      {/* Other Tabs */}
+      {/* Assessments Tab */}
       {activeTab === 'assessments' && (
         <div className="spd-panel spd-table-panel">
           <h3>{subjectSpecific ? `${subject} Assessments` : 'All Assessments'}</h3>
@@ -947,13 +833,14 @@ export default function StudentPerformanceDetails({
                     <td>{item.percentage}%</td><td>{getGrade(item.percentage)}</td>
                   </tr>
                 ))}
-                {!normalizedAssessments.length && <tr><td colSpan={5}>No assessment data available.</td></tr>}
+                {!normalizedAssessments.length && <tr><td colSpan={5} className="spd-empty-state">No assessment records available.</td></tr>}
               </tbody>
             </table>
           </div>
         </div>
       )}
 
+      {/* Topic-wise Performance Tab */}
       {activeTab === 'topicPerformance' && (
         <div className="spd-topic-performance-layout">
           <section className="spd-panel spd-topic-summary-panel">
@@ -965,7 +852,7 @@ export default function StudentPerformanceDetails({
               <div
                 className="spd-topic-donut"
                 style={{
-                  background: `conic-gradient(#16a66a 0% ${topicPerformanceSummary.total ? topicPerformanceSummary.strong / topicPerformanceSummary.total * 100 : 0}%, #f5b544 ${topicPerformanceSummary.total ? topicPerformanceSummary.strong / topicPerformanceSummary.total * 100 : 0}% ${topicPerformanceSummary.total ? (topicPerformanceSummary.strong + topicPerformanceSummary.moderate) / topicPerformanceSummary.total * 100 : 0}%, #ef6262 ${topicPerformanceSummary.total ? (topicPerformanceSummary.strong + topicPerformanceSummary.moderate) / topicPerformanceSummary.total * 100 : 0}% 100%)`,
+                  background: `conic-gradient(#16a66a 0% ${topicPerformanceSummary.total ? (topicPerformanceSummary.strong / topicPerformanceSummary.total) * 100 : 0}%, #f5b544 ${topicPerformanceSummary.total ? (topicPerformanceSummary.strong / topicPerformanceSummary.total) * 100 : 0}% ${topicPerformanceSummary.total ? ((topicPerformanceSummary.strong + topicPerformanceSummary.moderate) / topicPerformanceSummary.total) * 100 : 0}%, #ef6262 ${topicPerformanceSummary.total ? ((topicPerformanceSummary.strong + topicPerformanceSummary.moderate) / topicPerformanceSummary.total) * 100 : 0}% 100%)`,
                 }}
               >
                 <div className="spd-topic-donut-center">
@@ -979,7 +866,6 @@ export default function StudentPerformanceDetails({
                 <div><i className="support" /><span>Needs Support (&lt; 40%)</span><strong>{topicPerformanceSummary.needsSupport}</strong></div>
               </div>
             </div>
-            <span className="spd-topic-demo-note">Demonstration data</span>
           </section>
 
           <section className="spd-panel spd-topic-details-panel">
@@ -1009,7 +895,7 @@ export default function StudentPerformanceDetails({
                     </tr>
                   ))}
                   {!topicPerformanceRows.length && (
-                    <tr><td colSpan={subjectSpecific ? 4 : 5} className="spd-topic-empty">No topic performance is available.</td></tr>
+                    <tr><td colSpan={subjectSpecific ? 4 : 5} className="spd-topic-empty">No topic-level evaluation records available.</td></tr>
                   )}
                 </tbody>
               </table>
@@ -1018,6 +904,7 @@ export default function StudentPerformanceDetails({
         </div>
       )}
 
+      {/* Answer Analysis Tab */}
       {activeTab === 'answerAnalysis' && (
         <div className="spd-answer-analysis">
           <div className="spd-panel spd-answer-filter-panel">
@@ -1026,7 +913,6 @@ export default function StudentPerformanceDetails({
                 <h3>Answer Analysis</h3>
                 <p>Review the student's responses, marks and areas that need improvement.</p>
               </div>
-              <span className="spd-mock-label">Demo data</span>
             </div>
             <div className="spd-answer-filters">
               <div className="spd-answer-filter-field">
@@ -1096,37 +982,39 @@ export default function StudentPerformanceDetails({
                   <span className="spd-answer-total-marks">{answerAnalysisSummary.marksObtained}/{answerAnalysisSummary.maxMarks} marks</span>
                 </div>
                 <div className="spd-answer-question-list">
-                  {answerAnalysisWrongQuestions.length > 0 ? answerAnalysisWrongQuestions.map((item) => (
-                    <article className="spd-answer-question-card" key={`${selectedAnalysisAssessment.id}-${item.questionNo}`}>
-                      <div className="spd-answer-question-heading">
-                        <div>
-                          <span className="spd-answer-q-number">Q{item.questionNo}</span>
-                          <span className="spd-answer-topic">{item.topic}</span>
+                  {answerAnalysisWrongQuestions.length > 0 ? (
+                    answerAnalysisWrongQuestions.map((item) => (
+                      <article className="spd-answer-question-card" key={`${selectedAnalysisAssessment.id}-${item.questionNo}`}>
+                        <div className="spd-answer-question-heading">
+                          <div>
+                            <span className="spd-answer-q-number">Q{item.questionNo}</span>
+                            <span className="spd-answer-topic">{item.topic}</span>
+                          </div>
+                          <div className="spd-answer-result-group">
+                            <span className={`spd-answer-status ${item.status.toLowerCase().replace(/\s+/g, '-')}`}>{item.status}</span>
+                            <strong>{item.marksObtained}/{item.maxMarks} marks</strong>
+                          </div>
                         </div>
-                        <div className="spd-answer-result-group">
-                          <span className={`spd-answer-status ${item.status.toLowerCase().replace(/\s+/g, '-')}`}>{item.status}</span>
-                          <strong>{item.marksObtained}/{item.maxMarks} marks</strong>
+                        <p className="spd-answer-question-text">{item.question}</p>
+                        <div className="spd-answer-detail-grid">
+                          <div className="spd-answer-detail student">
+                            <span>Student's Answer</span>
+                            <p>{item.status === 'Unattempted' ? 'No answer submitted.' : item.studentAnswer}</p>
+                          </div>
+                          <div className="spd-answer-detail missed">
+                            <span>What was missed</span>
+                            <p>{item.missed}</p>
+                          </div>
+                          <div className="spd-answer-detail expected">
+                            <span>Expected Answer</span>
+                            <p>{item.correctAnswer}</p>
+                          </div>
                         </div>
-                      </div>
-                      <p className="spd-answer-question-text">{item.question}</p>
-                      <div className="spd-answer-detail-grid">
-                        <div className="spd-answer-detail student">
-                          <span>Student's Answer</span>
-                          <p>{item.status === 'Unattempted' ? 'No answer submitted.' : item.studentAnswer}</p>
-                        </div>
-                        <div className="spd-answer-detail missed">
-                          <span>What was missed</span>
-                          <p>{item.missed}</p>
-                        </div>
-                        <div className="spd-answer-detail expected">
-                          <span>Expected Answer</span>
-                          <p>{item.correctAnswer}</p>
-                        </div>
-                      </div>
-                    </article>
-                  )) : (
+                      </article>
+                    ))
+                  ) : (
                     <div className="spd-panel spd-empty-state">
-                      No incorrect, partially correct or unanswered questions were found in this assessment.
+                      All questions evaluated in this assessment were answered correctly.
                     </div>
                   )}
                 </div>
@@ -1143,13 +1031,13 @@ export default function StudentPerformanceDetails({
                 <div className="spd-paatam-insight-content">
                   <p>
                     {answerAnalysisWrongQuestions.length === 0
-                      ? 'No answers need review in this assessment.'
-                      : `${answerAnalysisWrongQuestions.length} answers need review. Focus on the missing concepts, incorrect steps and unanswered questions shown above.`}
+                      ? 'All questions met benchmark criteria for this submission.'
+                      : `${answerAnalysisWrongQuestions.length} answers need review. Focus on the missing concepts and feedback highlighted by the AI evaluation.`}
                   </p>
                   <ul>
-                    <li>Review partially correct answers and identify the missing steps or key concepts.</li>
-                    <li>Revisit incorrect and unanswered questions to identify conceptual or procedural gaps.</li>
-                    <li>Ask the student to explain the corrected reasoning for each response.</li>
+                    <li>Review partially correct answers to understand where partial marks were awarded.</li>
+                    <li>Revisit incorrect answers to reinforce fundamental concepts and solution steps.</li>
+                    <li>Refer to the Socratic hint for targeted remedial guidance.</li>
                   </ul>
                 </div>
               </div>
@@ -1160,12 +1048,13 @@ export default function StudentPerformanceDetails({
         </div>
       )}
 
+      {/* Learning Gaps Tab */}
       {activeTab === 'learningGaps' && (
         <div className="spd-panel">
           <div className="spd-panel-header space-between">
             <div>
               <h3>{subjectSpecific ? `${subject} Learning Gaps` : 'Learning Gaps'}</h3>
-              <p>Select a topic to prepare a focused remedial assessment.</p>
+              <p>Select an identified topic to prepare a focused remedial assessment.</p>
             </div>
           </div>
           <div className="spd-topic-list">
@@ -1188,6 +1077,7 @@ export default function StudentPerformanceDetails({
         </div>
       )}
 
+      {/* Remedial Plan Tab */}
       {activeTab === 'remedialPlan' && (
         <div className="spd-panel spd-table-panel">
           <div className="spd-panel-header space-between">
@@ -1217,7 +1107,7 @@ export default function StudentPerformanceDetails({
                     </td>
                   </tr>
                 ))}
-                {!currentPlans.length && <tr><td colSpan={4}>No remedial plans available.</td></tr>}
+                {!currentPlans.length && <tr><td colSpan={4} className="spd-empty-state">No remedial plans generated yet.</td></tr>}
               </tbody>
             </table>
           </div>
@@ -1251,36 +1141,25 @@ export default function StudentPerformanceDetails({
             </div>
 
             <div className="spd-modal-body">
-              <div className="spd-form-field">
-                <label htmlFor="spd-plan-subject">Subject</label>
-                <input
-                  id="spd-plan-subject"
-                  value={subjectSpecific ? subject : 'Select a subject in Subject-wise Analytics'}
-                  readOnly
-                />
-                {!subjectSpecific && (
-                  <small>For a subject-specific plan, open this student from a subject dashboard.</small>
-                )}
-              </div>
+              {planError && <div className="spd-modal-error">{planError}</div>}
 
-              <div className="spd-form-field">
-                <label htmlFor="spd-plan-topic">Topic gap</label>
+              <div className="spd-form-group">
+                <label htmlFor="spd-topic-select">Identified Gap Topic</label>
                 <select
-                  id="spd-plan-topic"
+                  id="spd-topic-select"
                   value={selectedTopic}
                   onChange={(event) => setSelectedTopic(event.target.value)}
                 >
-                  <option value="">Select a topic gap</option>
                   {availableTopics.map((topic) => (
                     <option key={topic} value={topic}>{topic}</option>
                   ))}
                 </select>
               </div>
 
-              <div className="spd-form-field">
-                <label htmlFor="spd-plan-format">Assessment format</label>
+              <div className="spd-form-group">
+                <label htmlFor="spd-format-select">Assessment Format</label>
                 <select
-                  id="spd-plan-format"
+                  id="spd-format-select"
                   value={selectedFormat}
                   onChange={(event) => setSelectedFormat(event.target.value)}
                 >
@@ -1290,33 +1169,33 @@ export default function StudentPerformanceDetails({
                 </select>
               </div>
 
-              <div className="spd-form-field">
-                <label htmlFor="spd-plan-count">Number of questions</label>
+              <div className="spd-form-group">
+                <label htmlFor="spd-count-input">Number of Questions</label>
                 <input
-                  id="spd-plan-count"
+                  id="spd-count-input"
                   type="number"
-                  min={1}
-                  max={100}
+                  min="1"
+                  max="100"
                   value={questionCount}
                   onChange={(event) => setQuestionCount(Number(event.target.value))}
                 />
-                <small>Choose between 1 and 100 questions.</small>
               </div>
-
-              {planError && <p className="spd-form-error">{planError}</p>}
             </div>
 
             <div className="spd-modal-footer">
-              <button type="button" className="spd-btn-outline" onClick={() => setShowPlanModal(false)}>
+              <button
+                type="button"
+                className="spd-sm-btn"
+                onClick={() => setShowPlanModal(false)}
+              >
                 Cancel
               </button>
               <button
                 type="button"
                 className="spd-btn-primary"
                 onClick={generatePlan}
-                disabled={!subjectSpecific}
               >
-                <Sparkles size={15} /> Generate
+                <Sparkles size={14} /> Generate Plan
               </button>
             </div>
           </section>
@@ -1325,43 +1204,61 @@ export default function StudentPerformanceDetails({
 
       {/* View Plan Modal */}
       {viewPlan && (
-        <div className="spd-modal-backdrop" role="presentation" onMouseDown={(event) => {
-          if (event.target === event.currentTarget) setViewPlan(null);
-        }}>
-          <section className="spd-plan-modal" role="dialog" aria-modal="true" aria-labelledby="spd-view-plan-title">
+        <div
+          className="spd-modal-backdrop"
+          role="presentation"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setViewPlan(null);
+          }}
+        >
+          <section
+            className="spd-plan-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="spd-view-plan-title"
+          >
             <div className="spd-modal-header">
               <div className="spd-modal-title-icon"><FileText size={20} /></div>
               <div>
-                <h2 id="spd-view-plan-title">Remedial Plan Details</h2>
-                <p>{viewPlan.subject}</p>
+                <h2 id="spd-view-plan-title">{viewPlan.topic}</h2>
+                <p>{viewPlan.subject} · {viewPlan.content} · Created on {viewPlan.generatedOn}</p>
               </div>
               <button className="spd-modal-close" type="button" onClick={() => setViewPlan(null)} aria-label="Close modal">
                 <X size={20} />
               </button>
             </div>
+
             <div className="spd-modal-body">
-              <p><strong>Topic gap:</strong> {viewPlan.topic}</p>
-              <p><strong>Assessment format:</strong> {viewPlan.format}</p>
-              <p><strong>Number of questions:</strong> {viewPlan.questions}</p>
-              <p><strong>Generated on:</strong> {viewPlan.generatedOn}</p>
-              <p><strong>Status:</strong> {viewPlan.status}</p>
-              <div className="spd-note-box">
-                This entry represents the generated plan configuration. Actual question content will be provided when the exam-generation API is connected.
+              <div className="spd-plan-preview">
+                <p>This remedial practice has been generated targeting the identified learning gap: <strong>{viewPlan.topic}</strong>.</p>
+                <ul>
+                  <li>Format: {viewPlan.format}</li>
+                  <li>Target Questions: {viewPlan.questions}</li>
+                  <li>Status: {viewPlan.status}</li>
+                </ul>
               </div>
             </div>
+
             <div className="spd-modal-footer">
-              <button type="button" className="spd-btn-outline" onClick={() => setViewPlan(null)}>Close</button>
               <button
                 type="button"
-                className="spd-btn-primary"
-                disabled={viewPlan.status === 'Assigned'}
-                onClick={() => {
-                  assignPlan(viewPlan.id);
-                  setViewPlan({ ...viewPlan, status: 'Assigned' });
-                }}
+                className="spd-sm-btn"
+                onClick={() => setViewPlan(null)}
               >
-                {viewPlan.status === 'Assigned' ? 'Assigned' : 'Assign Plan'}
+                Close
               </button>
+              {viewPlan.status !== 'Assigned' && (
+                <button
+                  type="button"
+                  className="spd-btn-primary"
+                  onClick={() => {
+                    assignPlan(viewPlan.id);
+                    setViewPlan(null);
+                  }}
+                >
+                  Assign to Student
+                </button>
+              )}
             </div>
           </section>
         </div>
