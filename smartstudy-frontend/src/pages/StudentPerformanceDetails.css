@@ -655,6 +655,10 @@
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
 }
 
+.spd-student-overview-grid {
+  grid-template-columns: minmax(0, 1fr);
+}
+
 .spd-plan-subject {
   display: block;
   margin-top: 4px;

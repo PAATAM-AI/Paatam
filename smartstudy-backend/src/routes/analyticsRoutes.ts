@@ -360,6 +360,7 @@ router.get('/analytics/students', optionalAuth, async (req: AuthenticatedRequest
             id: s.id,
             assignmentId: s.assignment_id || '',
             subject: s.subject || 'General',
+            topic: s.topic || s.topic_name || null,
             score: Number(s.score ?? 0),
             maxScore: Number(s.max_score || 40),
             submittedAt: s.submitted_at || '',

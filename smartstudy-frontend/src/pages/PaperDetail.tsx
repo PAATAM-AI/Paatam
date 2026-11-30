@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { ArrowLeft, ScanLine, FileStack, ChevronRight, FileText, Trash2 } from 'lucide-react';
 import { API_BASE_URL } from '../config/api';
+import { roundStudentScore } from '../utils/score';
 import ScanGrade from './ScanGrade';
 
 type Tab = 'results' | 'scan';
@@ -171,7 +172,7 @@ export default function PaperDetail() {
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '0.625rem' }}>
                 {submissions.map((sub) => {
-                  const scoreVal = sub.finalScore ?? sub.aiEvaluation?.score ?? 0;
+                  const scoreVal = roundStudentScore(sub.finalScore ?? sub.aiEvaluation?.score);
                   const maxScore = sub.maxScore || sub.aiEvaluation?.maxScore || 0;
                   const isApproved = sub.status === 'approved';
                   return (
@@ -195,9 +196,6 @@ export default function PaperDetail() {
                       <div>
                         <div style={{ fontWeight: 700, fontSize: '1rem', color: '#111827' }}>
                           {sub.studentName || sub.student_name || 'Unnamed student'}
-                        </div>
-                        <div style={{ fontSize: '0.8125rem', color: '#64748B', marginTop: '0.15rem' }}>
-                          Submitted {sub.submittedAt ? new Date(sub.submittedAt).toLocaleString() : 'recently'}
                         </div>
                       </div>
                       <div style={{ display: 'flex', alignItems: 'center', gap: '0.85rem' }}>

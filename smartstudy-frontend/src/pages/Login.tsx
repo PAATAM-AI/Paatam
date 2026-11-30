@@ -68,8 +68,8 @@ const PERSONA_TABS: Record<UserRole, PersonaTabConfig> = {
     roleSubtitle: 'Student • Hyderabad Central Campus (Class 10-A)',
     email: DEMO_CREDENTIALS.STUDENT.email,
     password: DEMO_CREDENTIALS.STUDENT.password,
-    ctaText: 'Enter Student Portal ->',
-    destination: '/student',
+    ctaText: 'View My Progress ->',
+    destination: '/analytics',
     avatarClass: 'student',
     initials: 'NS'
   }
