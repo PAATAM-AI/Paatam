@@ -44,14 +44,26 @@ export class GeminiProvider implements AIProvider {
       request.taskType === 'metadata_extraction' ||
       (request.responseFormat !== 'text' && /json/i.test(request.prompt.slice(-500)));
 
+    const isGemini3Plus = /^gemini-[3-9]/i.test(modelName);
+    const isGemini25 = /^gemini-2\.5/i.test(modelName);
+
     const generationConfig: any = {
-      maxOutputTokens: request.maxOutputTokens || 32768,
-      temperature: typeof request.temperature === 'number' ? request.temperature : 0.2,
-      // Zero thinking budget eliminates wasted reasoning tokens and latency spikes for structured tasks
-      thinkingConfig: {
-        thinkingBudget: 0
-      }
+      maxOutputTokens: request.maxOutputTokens || 32768
     };
+
+    if (!isGemini3Plus) {
+      generationConfig.temperature = typeof request.temperature === 'number' ? request.temperature : 0.2;
+    }
+
+    if (isGemini3Plus) {
+      generationConfig.thinkingConfig = {
+        thinkingLevel: 'MINIMAL'
+      };
+    } else if (isGemini25) {
+      generationConfig.thinkingConfig = {
+        thinkingBudget: 0
+      };
+    }
 
     if (isJsonExpected) {
       generationConfig.responseMimeType = 'application/json';
@@ -84,7 +96,11 @@ export class GeminiProvider implements AIProvider {
 
     const data = await res.json() as any;
     const candidate = data?.candidates?.[0];
-    const text = candidate?.content?.parts?.[0]?.text || '';
+    const candidateParts: any[] = candidate?.content?.parts || [];
+    const text = candidateParts
+      .filter((p: any) => typeof p?.text === 'string' && !p?.thought)
+      .map((p: any) => p.text)
+      .join('');
     const finishReason = candidate?.finishReason || 'STOP';
 
     const usageMetadata = data?.usageMetadata || {};

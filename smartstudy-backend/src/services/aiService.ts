@@ -1,4 +1,6 @@
+import crypto from 'node:crypto';
 import dotenv from 'dotenv';
+import { GoogleGenAI, ThinkingLevel, Type, type Schema } from '@google/genai';
 import { 
   callSarvamChatApi, 
   performSarvamVisionOcr, 
@@ -71,16 +73,225 @@ export interface VisionEvaluationResult {
 const getGeminiKey = () => (process.env.GEMINI_API_KEY || '').trim();
 export const getConfiguredGeminiModel = () => (process.env.GEMINI_MODEL || 'gemini-3.6-flash').trim();
 
+let cachedGeminiClient: { key: string; client: GoogleGenAI } | null = null;
+function getGeminiClient(): GoogleGenAI | null {
+  const apiKey = getGeminiKey();
+  if (!apiKey || apiKey.includes('your_gemini_api_key')) return null;
+  if (!cachedGeminiClient || cachedGeminiClient.key !== apiKey) {
+    cachedGeminiClient = { key: apiKey, client: new GoogleGenAI({ apiKey }) };
+  }
+  return cachedGeminiClient.client;
+}
+
+export type GeminiErrorCode =
+  | 'MISSING_API_KEY'
+  | 'INVALID_REQUEST'
+  | 'AUTH_ERROR'
+  | 'MODEL_NOT_FOUND'
+  | 'RATE_LIMITED'
+  | 'PROVIDER_ERROR'
+  | 'TIMEOUT'
+  | 'TRUNCATED'
+  | 'BLOCKED'
+  | 'EMPTY_RESPONSE'
+  | 'INVALID_JSON';
+
+export class GeminiApiError extends Error {
+  readonly statusCode?: number;
+  readonly errorCode: GeminiErrorCode;
+  readonly model: string;
+  readonly finishReason?: string;
+  readonly correlationId: string;
+  readonly retryable: boolean;
+
+  constructor(params: {
+    message: string;
+    errorCode: GeminiErrorCode;
+    model: string;
+    correlationId: string;
+    statusCode?: number;
+    finishReason?: string;
+    retryable?: boolean;
+  }) {
+    super(params.message);
+    this.name = 'GeminiApiError';
+    this.errorCode = params.errorCode;
+    this.model = params.model;
+    this.correlationId = params.correlationId;
+    this.statusCode = params.statusCode;
+    this.finishReason = params.finishReason;
+    this.retryable = Boolean(params.retryable);
+  }
+}
+
+export interface GeminiCallOptions {
+  jsonMode?: boolean;
+  responseSchema?: Schema;
+  throwOnError?: boolean;
+  maxOutputTokens?: number;
+  temperature?: number;
+}
+
+const BLOCKED_FINISH_REASONS = new Set([
+  'SAFETY',
+  'RECITATION',
+  'PROHIBITED_CONTENT',
+  'BLOCKLIST',
+  'SPII',
+  'IMAGE_SAFETY',
+  'IMAGE_PROHIBITED_CONTENT',
+  'IMAGE_RECITATION'
+]);
+
 /**
- * Google Gemini 3.6 API Call (Vision + Text Prompts)
+ * Build model-aware GenerateContentConfig:
+ * - Gemini 3+ uses thinkingLevel (thinkingBudget triggers HTTP 400 INVALID_ARGUMENT).
+ * - Gemini 2.5 uses thinkingBudget: 0.
+ * - Legacy temperature overrides are omitted on Gemini 3.6+ unless explicitly supported.
+ */
+export function buildGeminiGenerationConfig(
+  modelName: string,
+  options: {
+    maxOutputTokens?: number;
+    temperature?: number;
+    jsonMode?: boolean;
+    responseSchema?: Schema;
+    omitThinkingConfig?: boolean;
+    abortSignal?: AbortSignal;
+  } = {}
+): Record<string, any> {
+  const config: Record<string, any> = {
+    maxOutputTokens: options.maxOutputTokens ?? 32768
+  };
+
+  const isGemini3Plus = /^gemini-[3-9]/i.test(modelName);
+  const isGemini25 = /^gemini-2\.5/i.test(modelName);
+
+  if (!isGemini3Plus) {
+    config.temperature = typeof options.temperature === 'number' ? options.temperature : 0.2;
+  }
+
+  if (!options.omitThinkingConfig) {
+    if (isGemini3Plus) {
+      config.thinkingConfig = { thinkingLevel: ThinkingLevel.MINIMAL };
+    } else if (isGemini25) {
+      config.thinkingConfig = { thinkingBudget: 0 };
+    }
+  }
+
+  if (options.jsonMode) {
+    config.responseMimeType = 'application/json';
+    if (options.responseSchema) {
+      config.responseSchema = options.responseSchema;
+    }
+  }
+
+  if (options.abortSignal) {
+    config.abortSignal = options.abortSignal;
+  }
+
+  return config;
+}
+
+function classifyGeminiError(err: any, modelName: string, correlationId: string): GeminiApiError {
+  if (err instanceof GeminiApiError) return err;
+
+  const status: number | undefined =
+    typeof err?.status === 'number'
+      ? err.status
+      : typeof err?.statusCode === 'number'
+        ? err.statusCode
+        : undefined;
+  const rawMessage = String(err?.message || err || 'Unknown Gemini API error')
+    .replace(/key=[^&\s"']+/gi, 'key=[REDACTED]')
+    .slice(0, 260);
+  const isTimeout =
+    err?.name === 'AbortError' ||
+    err?.name === 'TimeoutError' ||
+    /timed out|aborted/i.test(rawMessage);
+
+  if (isTimeout) {
+    return new GeminiApiError({
+      message: `Gemini API request timed out (${modelName}, ref: ${correlationId}). Please retry.`,
+      errorCode: 'TIMEOUT',
+      model: modelName,
+      correlationId,
+      statusCode: 504,
+      retryable: true
+    });
+  }
+  if (status === 401 || status === 403) {
+    return new GeminiApiError({
+      message: `Gemini API authentication/permission error (HTTP ${status}, model: ${modelName}, ref: ${correlationId}). Verify GEMINI_API_KEY and API permissions.`,
+      errorCode: 'AUTH_ERROR',
+      model: modelName,
+      correlationId,
+      statusCode: status,
+      retryable: false
+    });
+  }
+  if (status === 404) {
+    return new GeminiApiError({
+      message: `Configured Gemini model "${modelName}" was not found (HTTP 404, ref: ${correlationId}). Verify GEMINI_MODEL.`,
+      errorCode: 'MODEL_NOT_FOUND',
+      model: modelName,
+      correlationId,
+      statusCode: 404,
+      retryable: false
+    });
+  }
+  if (status === 400) {
+    return new GeminiApiError({
+      message: `Gemini rejected the request configuration or input (HTTP 400, model: ${modelName}, ref: ${correlationId}): ${rawMessage}`,
+      errorCode: 'INVALID_REQUEST',
+      model: modelName,
+      correlationId,
+      statusCode: 400,
+      retryable: false
+    });
+  }
+  if (status === 429) {
+    return new GeminiApiError({
+      message: `Gemini API rate limit or quota exceeded (HTTP 429, model: ${modelName}, ref: ${correlationId}). Please retry shortly.`,
+      errorCode: 'RATE_LIMITED',
+      model: modelName,
+      correlationId,
+      statusCode: 429,
+      retryable: true
+    });
+  }
+  if (status !== undefined && status >= 500) {
+    return new GeminiApiError({
+      message: `Gemini service error (HTTP ${status}, model: ${modelName}, ref: ${correlationId}). Please retry.`,
+      errorCode: 'PROVIDER_ERROR',
+      model: modelName,
+      correlationId,
+      statusCode: status,
+      retryable: true
+    });
+  }
+
+  return new GeminiApiError({
+    message: `Gemini API request failed (${modelName}, ref: ${correlationId}): ${rawMessage}`,
+    errorCode: 'PROVIDER_ERROR',
+    model: modelName,
+    correlationId,
+    statusCode: status,
+    retryable: true
+  });
+}
+
+/**
+ * Google Gemini API Call (Vision + Text Prompts) via @google/genai SDK
  */
 export async function callGemini36Api(
   prompt: string,
   imageInput?: Buffer[] | Buffer | null,
-  mimeType: string = 'image/jpeg',
-  maxRetries = 4,
+  mimeType: string | string[] = 'image/jpeg',
+  maxRetries = 3,
   modelNameOverride?: string,
-  timeoutMs: number = 90000
+  timeoutMs: number = 90000,
+  options: GeminiCallOptions = {}
 ): Promise<string | null> {
   if (modelNameOverride === 'sarvam') {
     if (imageInput) {
@@ -89,90 +300,169 @@ export async function callGemini36Api(
     return callSarvamChatApi(prompt, maxRetries);
   }
 
-  const geminiKey = getGeminiKey();
-  if (!geminiKey || geminiKey.includes('your_gemini_api_key')) {
-    console.warn('⚠️ GEMINI_API_KEY is missing or invalid.');
+  const correlationId = crypto.randomBytes(4).toString('hex');
+  const modelName = (modelNameOverride || getConfiguredGeminiModel()).trim();
+  const client = getGeminiClient();
+
+  if (!client) {
+    const missingKeyErr = new GeminiApiError({
+      message: `GEMINI_API_KEY is missing or invalid (ref: ${correlationId}).`,
+      errorCode: 'MISSING_API_KEY',
+      model: modelName,
+      correlationId,
+      statusCode: 500,
+      retryable: false
+    });
+    console.warn(`⚠️ [GEMINI][${correlationId}] ${missingKeyErr.message}`);
+    if (options.throwOnError) throw missingKeyErr;
     return null;
   }
 
   const buffers: Buffer[] = Array.isArray(imageInput)
-    ? imageInput.filter(b => b && b.length > 0)
-    : (imageInput && imageInput.length > 0 ? [imageInput] : []);
+    ? imageInput.filter((b) => b && b.length > 0)
+    : imageInput && imageInput.length > 0
+      ? [imageInput]
+      : [];
+  const mimeTypes = Array.isArray(mimeType) ? mimeType : buffers.map(() => mimeType);
 
-  const parts: any[] = [{ text: prompt }];
-  for (const buf of buffers) {
+  const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [
+    { text: prompt }
+  ];
+  for (let i = 0; i < buffers.length; i++) {
     parts.push({
-      inline_data: {
-        mime_type: mimeType,
-        data: buf.toString('base64')
+      inlineData: {
+        mimeType: mimeTypes[i] || mimeTypes[0] || 'image/jpeg',
+        data: buffers[i].toString('base64')
       }
     });
   }
 
-  const modelName = modelNameOverride || getConfiguredGeminiModel();
+  let omitThinkingConfig = false;
+  let omitResponseSchema = false;
+  let lastError: GeminiApiError | null = null;
+  const attempts = Math.max(1, maxRetries);
 
-  for (let attempt = 1; attempt <= maxRetries; attempt++) {
+  for (let attempt = 1; attempt <= attempts; attempt++) {
     const controller = new AbortController();
     const timeoutHandle = setTimeout(() => {
       controller.abort(new Error(`Gemini API request timed out after ${Math.round(timeoutMs / 1000)}s`));
     }, timeoutMs);
 
     try {
-      console.log(`🤖 [GEMINI 3.6] Requesting completion (${modelName}) [Attempt ${attempt}/${maxRetries}, Timeout ${Math.round(timeoutMs / 1000)}s]...`);
-      const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${geminiKey}`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({
-          contents: [{ parts }],
-          generationConfig: {
-            maxOutputTokens: 32768,
-            temperature: 0.2,
-            thinkingConfig: {
-              thinkingBudget: 0
-            }
-          }
-        }),
-        signal: controller.signal
+      const config = buildGeminiGenerationConfig(modelName, {
+        maxOutputTokens: options.maxOutputTokens,
+        temperature: options.temperature,
+        jsonMode: options.jsonMode,
+        responseSchema: omitResponseSchema ? undefined : options.responseSchema,
+        omitThinkingConfig,
+        abortSignal: controller.signal
       });
 
-      if (res.ok) {
-        const data = await res.json() as any;
-        const candidate = data?.candidates?.[0];
-        const finishReason = candidate?.finishReason;
-        if (finishReason && finishReason !== 'STOP') {
-          console.warn(`⚠️ [GEMINI 3.6] Candidate finishReason: ${finishReason}`);
+      console.log(
+        `🤖 [GEMINI][${correlationId}] model=${modelName} attempt=${attempt}/${attempts} parts=${parts.length} jsonMode=${Boolean(options.jsonMode)} schema=${Boolean(config.responseSchema)} timeout=${Math.round(timeoutMs / 1000)}s`
+      );
+
+      const response = await client.models.generateContent({
+        model: modelName,
+        contents: [{ role: 'user', parts }],
+        config
+      });
+
+      const candidate = response?.candidates?.[0];
+      const finishReason = String(candidate?.finishReason || '');
+      const candidateParts: any[] = candidate?.content?.parts || [];
+      const nonThoughtText = candidateParts
+        .filter((part: any) => typeof part?.text === 'string' && !part?.thought)
+        .map((part: any) => part.text)
+        .join('');
+      const responseText = (nonThoughtText || response?.text || '').trim();
+
+      if (finishReason === 'MAX_TOKENS') {
+        lastError = new GeminiApiError({
+          message: `Gemini response was truncated at max output tokens (model: ${modelName}, finishReason: MAX_TOKENS, responseLen: ${responseText.length}, ref: ${correlationId}).`,
+          errorCode: 'TRUNCATED',
+          model: modelName,
+          correlationId,
+          statusCode: 502,
+          finishReason,
+          retryable: false
+        });
+        console.warn(`⚠️ [GEMINI][${correlationId}] ${lastError.message}`);
+        break;
+      }
+
+      if (finishReason && BLOCKED_FINISH_REASONS.has(finishReason)) {
+        lastError = new GeminiApiError({
+          message: `Gemini blocked the response (model: ${modelName}, finishReason: ${finishReason}, ref: ${correlationId}).`,
+          errorCode: 'BLOCKED',
+          model: modelName,
+          correlationId,
+          statusCode: 422,
+          finishReason,
+          retryable: false
+        });
+        console.warn(`⚠️ [GEMINI][${correlationId}] ${lastError.message}`);
+        break;
+      }
+
+      if (responseText) {
+        console.log(
+          `✅ [GEMINI][${correlationId}] model=${modelName} status=200 finishReason=${finishReason || 'STOP'} responseLen=${responseText.length}`
+        );
+        return responseText;
+      }
+
+      lastError = new GeminiApiError({
+        message: `Gemini returned an empty response (model: ${modelName}, finishReason: ${finishReason || 'unknown'}, ref: ${correlationId}).`,
+        errorCode: 'EMPTY_RESPONSE',
+        model: modelName,
+        correlationId,
+        statusCode: 502,
+        finishReason: finishReason || 'unknown',
+        retryable: true
+      });
+      console.warn(`⚠️ [GEMINI][${correlationId}] ${lastError.message}`);
+    } catch (err: any) {
+      const classified = classifyGeminiError(err, modelName, correlationId);
+      lastError = classified;
+
+      console.warn(
+        `⚠️ [GEMINI][${correlationId}] model=${modelName} status=${classified.statusCode ?? 'N/A'} code=${classified.errorCode} attempt=${attempt}/${attempts}: ${classified.message}`
+      );
+
+      // Single targeted config fallback for HTTP 400 caused specifically by thinkingConfig or responseSchema
+      if (classified.statusCode === 400 && attempt < attempts) {
+        const msgLower = classified.message.toLowerCase();
+        if (!omitThinkingConfig && (msgLower.includes('thinking') || msgLower.includes('thinking_budget') || msgLower.includes('thinking_level'))) {
+          omitThinkingConfig = true;
+          console.log(`🔄 [GEMINI][${correlationId}] Retrying without thinkingConfig...`);
+          continue;
         }
-        const responseText = candidate?.content?.parts?.[0]?.text || null;
-        if (responseText) {
-          console.log(`✅ [GEMINI 3.6] Successful response from ${modelName}`);
-          return responseText;
-        } else {
-          console.warn(`⚠️ [GEMINI 3.6] Empty response text received (finishReason: ${finishReason || 'unknown'}).`);
-        }
-      } else {
-        const errBody = await res.text();
-        console.warn(`⚠️ [GEMINI 3.6] API notice (${res.status}): ${errBody.substring(0, 300)}`);
-        if ((res.status === 429 || res.status >= 500) && attempt < maxRetries) {
-          const waitMs = attempt * 2000 + Math.floor(Math.random() * 500);
-          console.log(`⏳ [GEMINI 3.6] Retrying after status ${res.status} in ${waitMs}ms...`);
-          await new Promise(r => setTimeout(r, waitMs));
+        if (!omitResponseSchema && options.responseSchema && (msgLower.includes('schema') || msgLower.includes('response_schema'))) {
+          omitResponseSchema = true;
+          console.log(`🔄 [GEMINI][${correlationId}] Retrying with responseMimeType=application/json without responseSchema...`);
+          continue;
         }
       }
-    } catch (err: any) {
-      const errDetail = err?.cause?.message || err?.message || String(err);
-      console.warn(`⚠️ [GEMINI 3.6] Network/Timeout Exception [Attempt ${attempt}/${maxRetries}]: ${errDetail}`);
-      if (attempt < maxRetries) {
-        const waitMs = attempt * 1500 + Math.floor(Math.random() * 1000);
-        console.log(`⏳ [GEMINI 3.6] Retrying after network/timeout in ${waitMs}ms...`);
-        await new Promise(r => setTimeout(r, waitMs));
+
+      // Never retry permanent errors (400, 401, 403, 404, TRUNCATED, BLOCKED)
+      if (!classified.retryable) {
+        break;
       }
     } finally {
       clearTimeout(timeoutHandle);
     }
+
+    if (attempt < attempts && lastError?.retryable) {
+      const waitMs = attempt * 1500 + Math.floor(Math.random() * 500);
+      console.log(`⏳ [GEMINI][${correlationId}] Retrying transient error (${lastError.errorCode}) in ${waitMs}ms...`);
+      await new Promise((r) => setTimeout(r, waitMs));
+    }
   }
 
+  if (options.throwOnError && lastError) {
+    throw lastError;
+  }
   return null;
 }
 
@@ -2127,18 +2417,97 @@ export async function generateQuestionImageOrDiagram(
 /**
  * Vision AI Question Paper Photo Extraction via Google Gemini 3.6
  */
+/** Extract a complete, balanced JSON object/array without silently closing truncated output. */
+function parseCompleteQuestionJson(rawText: string): any {
+  let cleaned = rawText.trim();
+  const fenceMatch = cleaned.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fenceMatch && fenceMatch[1]?.trim()) {
+    cleaned = fenceMatch[1].trim();
+  } else {
+    cleaned = cleaned.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+  }
+
+  try {
+    return JSON.parse(cleaned);
+  } catch {
+    // Fall through to balanced boundary extraction (strictly requiring depth === 0)
+  }
+
+  const firstBrace = cleaned.indexOf('{');
+  const firstBracket = cleaned.indexOf('[');
+  let startIdx = -1;
+  let openChar: '{' | '[' = '{';
+  let closeChar: '}' | ']' = '}';
+
+  if (firstBracket >= 0 && (firstBrace < 0 || firstBracket < firstBrace)) {
+    startIdx = firstBracket;
+    openChar = '[';
+    closeChar = ']';
+  } else if (firstBrace >= 0) {
+    startIdx = firstBrace;
+    openChar = '{';
+    closeChar = '}';
+  } else {
+    return null;
+  }
+
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  let endIdx = -1;
+
+  for (let i = startIdx; i < cleaned.length; i++) {
+    const ch = cleaned[i];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (ch === '\\' && inString) {
+      escaped = true;
+      continue;
+    }
+    if (ch === '"') {
+      inString = !inString;
+      continue;
+    }
+    if (!inString) {
+      if (ch === openChar) depth++;
+      else if (ch === closeChar) {
+        depth--;
+        if (depth === 0) {
+          endIdx = i;
+          break;
+        }
+      }
+    }
+  }
+
+  // Reject truncated/unbalanced JSON rather than silently fabricating closing brackets
+  if (endIdx < 0 || depth !== 0) {
+    return null;
+  }
+
+  const candidate = cleaned.slice(startIdx, endIdx + 1);
+  try {
+    return JSON.parse(candidate);
+  } catch {
+    return null;
+  }
+}
+
 /** Returns null only when the response cannot be parsed at all; an empty array is a valid "no questions on this page" answer. */
 export function normalizeQuestionPaper(rawText: string | null): Question[] | null {
-  if (!rawText) return null;
-  // Probe in the order the payload actually starts, otherwise a top-level array
-  // gets mis-parsed as its first inner object.
-  const arrayFirst = rawText.replace(/```(?:json)?/gi, '').trimStart().startsWith('[');
-  const parsed = arrayFirst
-    ? (parseJsonValue(rawText, '[') || parseJsonValue(rawText, '{'))
-    : (parseJsonValue(rawText, '{') || parseJsonValue(rawText, '['));
-  const source = Array.isArray(parsed) ? parsed : parsed?.questions;
+  if (!rawText || typeof rawText !== 'string') return null;
+
+  const parsed = parseCompleteQuestionJson(rawText);
+  const source = Array.isArray(parsed)
+    ? parsed
+    : Array.isArray(parsed?.questions)
+      ? parsed.questions
+      : null;
+
   if (!Array.isArray(source)) {
-    console.warn(`⚠️ [QUESTION NORMALIZER] No questions array found in response: ${String(rawText).slice(0, 300)}`);
+    console.warn(`⚠️ [QUESTION NORMALIZER] Invalid or incomplete question JSON (responseLen=${rawText.length}).`);
     return null;
   }
 
@@ -2146,6 +2515,8 @@ export function normalizeQuestionPaper(rawText: string | null): Question[] | nul
   const skipped: string[] = [];
 
   source.forEach((parent: any, parentIndex: number) => {
+    if (!parent || typeof parent !== 'object') return;
+
     const rawNumberStr = String(parent?.number ?? parent?.questionNumber ?? parentIndex + 1).trim().replace(/[.)]+$/, '');
     const number = normalizeIndicDigits(rawNumberStr) || rawNumberStr;
     const section = String(parent?.section || parent?.part || 'Questions');
@@ -2154,17 +2525,28 @@ export function normalizeQuestionPaper(rawText: string | null): Question[] | nul
     const rawParts = Array.isArray(parent?.parts) && parent.parts.length > 0 ? parent.parts : [parent];
 
     rawParts.forEach((part: any, partIndex: number) => {
+      if (!part || typeof part !== 'object') return;
+
       const partLabel = String(part?.label ?? part?.partLabel ?? '').trim().replace(/[^\p{L}\p{M}\p{N}]/gu, '');
       const text = String(part?.text || part?.question || '').replace(/^\s*\(?[\p{L}\p{M}\p{N}]+\)?[.)]\s*/u, '').trim();
       if (!text) { skipped.push(`${number}${partLabel ? `(${partLabel})` : ''}: no text`); return; }
 
-      const rawMarks = Number(part?.marks);
+      const rawMarks = Number(part?.marks ?? parent?.marks);
       // A part worth 0 marks is never real; it means the paper did not print a value.
       const marks = Number.isFinite(rawMarks) && rawMarks > 0 ? rawMarks : 1;
       const correctAnswer = String(part?.correctAnswer || part?.answerKey || '').trim() || 'Benchmark key not printed on the paper — teacher review required.';
       const page = Number(part?.visualPage ?? parent?.visualPage);
       const caption = String(part?.visualCaption || parent?.visualCaption || '').trim();
       const hasVisual = Boolean(part?.hasVisual ?? parent?.hasVisual);
+      const rawOptions = Array.isArray(part?.options)
+        ? part.options
+        : Array.isArray(parent?.options)
+          ? parent.options
+          : undefined;
+      const options = rawOptions
+        ? rawOptions.map((opt: any) => String(opt ?? '').trim()).filter(Boolean)
+        : undefined;
+      const type = String(part?.type || parent?.type || '').trim() || undefined;
 
       flattened.push({
         id: `q${number}-${partLabel || partIndex + 1}`,
@@ -2175,6 +2557,8 @@ export function normalizeQuestionPaper(rawText: string | null): Question[] | nul
         stem: stem || undefined,
         text,
         marks,
+        options: options && options.length > 0 ? options : undefined,
+        type,
         correctAnswer,
         hasVisual,
         stimulus: hasVisual ? [{ page: Number.isFinite(page) && page > 0 ? page : undefined, caption: caption || undefined }] : undefined
@@ -2268,6 +2652,48 @@ function extractionFailureCategory(error: unknown): 'context_limit' | 'schema' |
   if (message.includes('context window') || message.includes('prompt_tokens')) return 'context_limit';
   if (message.includes('json') || message.includes('schema')) return 'schema';
   return 'provider_transport';
+}
+
+export function geminiQuestionPaperSchema(): Schema {
+  return {
+    type: Type.OBJECT,
+    properties: {
+      questions: {
+        type: Type.ARRAY,
+        items: {
+          type: Type.OBJECT,
+          properties: {
+            number: { type: Type.STRING },
+            section: { type: Type.STRING },
+            stem: { type: Type.STRING },
+            parts: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  label: { type: Type.STRING },
+                  text: { type: Type.STRING },
+                  marks: { type: Type.NUMBER },
+                  options: {
+                    type: Type.ARRAY,
+                    items: { type: Type.STRING }
+                  },
+                  type: { type: Type.STRING },
+                  correctAnswer: { type: Type.STRING },
+                  hasVisual: { type: Type.BOOLEAN },
+                  visualPage: { type: Type.NUMBER },
+                  visualCaption: { type: Type.STRING }
+                },
+                required: ['label', 'text', 'marks', 'correctAnswer', 'hasVisual', 'visualPage', 'visualCaption']
+              }
+            }
+          },
+          required: ['number', 'section', 'stem', 'parts']
+        }
+      }
+    },
+    required: ['questions']
+  };
 }
 
 function sarvamQuestionPaperSchema(): Record<string, unknown> {
@@ -2430,81 +2856,174 @@ Return ONLY a valid JSON object with NO markdown code block wrappers:
 }`;
   }
 
+  const geminiExtractionOptions: GeminiCallOptions = {
+    jsonMode: true,
+    responseSchema: geminiQuestionPaperSchema(),
+    throwOnError: true
+  };
+
+  const extractQuestionsViaGemini = async (): Promise<Question[]> => {
+    const modelName = getConfiguredGeminiModel();
+    try {
+      const responseText = await callGemini36Api(
+        prompt,
+        buffers,
+        mimeTypes,
+        3,
+        modelName,
+        90000,
+        geminiExtractionOptions
+      );
+      const parsed = normalizeQuestionPaper(responseText);
+      if (parsed === null) {
+        const correlationId = crypto.randomBytes(4).toString('hex');
+        throw new GeminiApiError({
+          message: `Question extraction failed: Gemini returned invalid question JSON (model: ${modelName}, responseLen: ${responseText?.length ?? 0}, ref: ${correlationId}).`,
+          errorCode: 'INVALID_JSON',
+          model: modelName,
+          correlationId,
+          statusCode: 502,
+          retryable: false
+        });
+      }
+      if (parsed.length === 0) {
+        const correlationId = crypto.randomBytes(4).toString('hex');
+        throw new GeminiApiError({
+          message: `No readable questions were found in the uploaded question paper (model: ${modelName}, ref: ${correlationId}).`,
+          errorCode: 'EMPTY_RESPONSE',
+          model: modelName,
+          correlationId,
+          statusCode: 422,
+          retryable: false
+        });
+      }
+      return parsed;
+    } catch (err: any) {
+      // Only split page-by-page if a multi-page bundle hit MAX_TOKENS truncation
+      if (err instanceof GeminiApiError && err.errorCode === 'TRUNCATED' && buffers.length > 1) {
+        console.warn(`⚠️ [PHOTO QUESTION EXTRACTOR] Multi-page response truncated (${buffers.length} pages); extracting page-by-page...`);
+        const pageQuestionSets: Question[][] = [];
+        for (let pageIdx = 0; pageIdx < buffers.length; pageIdx++) {
+          const pagePrompt = `${prompt}\n\nThis is page ${pageIdx + 1} of ${buffers.length}. Extract only complete questions visible on this page. If no questions appear on this page, return {"questions": []}.`;
+          const pageText = await callGemini36Api(
+            pagePrompt,
+            buffers[pageIdx],
+            mimeTypes[pageIdx] || primaryMimeType,
+            3,
+            modelName,
+            60000,
+            geminiExtractionOptions
+          );
+          const pageQuestions = normalizeQuestionPaper(pageText);
+          if (pageQuestions === null) {
+            const correlationId = crypto.randomBytes(4).toString('hex');
+            throw new GeminiApiError({
+              message: `Question extraction failed on page ${pageIdx + 1}/${buffers.length}: Gemini returned invalid question JSON (model: ${modelName}, responseLen: ${pageText?.length ?? 0}, ref: ${correlationId}).`,
+              errorCode: 'INVALID_JSON',
+              model: modelName,
+              correlationId,
+              statusCode: 502,
+              retryable: false
+            });
+          }
+          pageQuestions.forEach((q) => {
+            if (q.hasVisual && q.stimulus) {
+              q.stimulus.forEach((s) => {
+                if (!s.page) s.page = pageIdx + 1;
+              });
+            }
+          });
+          if (pageQuestions.length > 0) pageQuestionSets.push(pageQuestions);
+        }
+        const merged = mergeExtractedQuestions(pageQuestionSets);
+        if (merged.length > 0) return merged;
+      }
+      throw err;
+    }
+  };
+
   if (!useSarvam) {
     console.log(`ℹ️ [PHOTO QUESTION EXTRACTOR] Skipping Sarvam (${!process.env.SARVAM_API_KEY ? 'SARVAM_API_KEY not configured' : `Sarvam Document AI has no OCR model for '${languageOrSubject}'`}); using Gemini.`);
+    const geminiQuestions = await extractQuestionsViaGemini();
+    console.log(`🎯 [PHOTO QUESTION EXTRACTOR] Extracted ${geminiQuestions.length} questions via Gemini.`);
+    return geminiQuestions;
   }
-  let aiText: string | null = null;
+
   let extractedQuestions: Question[] | null = null;
   let boundedOcrChunks: string[] = [];
   let sarvamFailure: unknown;
-  if (useSarvam) {
-    console.log(`🇮🇳 [PHOTO QUESTION EXTRACTOR] Routing ${languageOrSubject} question paper through Sarvam Vision OCR...`);
-    try {
-      const ocrChunks = await performSarvamVisionOcrChunks(buffers, mimeTypes, languageOrSubject);
-      boundedOcrChunks = ocrChunks.flatMap((chunk) => splitQuestionPaperOcr(chunk));
-      console.log(`📄 [PHOTO QUESTION EXTRACTOR] Extracting questions from ${boundedOcrChunks.length} bounded OCR chunk(s).`);
-      const questionSets: Question[][] = [];
-      const failedChunks: number[] = [];
-      for (let index = 0; index < boundedOcrChunks.length; index++) {
-        const chunkQuestions = await retryForValidJson(
-          `Sarvam question JSON for OCR chunk ${index + 1}/${boundedOcrChunks.length}`,
-          async (attempt) => {
-            const chunkResponse = await callSarvamChatApi(`${prompt}\n\nThis is OCR chunk ${index + 1} of ${boundedOcrChunks.length}. Extract only complete questions visible in this chunk. If none are visible, return {"questions": []}.${attempt > 1 ? '\n\nYour previous reply was not valid JSON matching the schema. Return ONLY the JSON object, nothing else.' : ''}\n\nSARVAM VISION TRANSCRIPTION:\n${boundedOcrChunks[index]}`, 2, {
-              reasoningEffort: null,
-              maxTokens: 8192,
-              temperature: 0,
-              seed: 42,
-              responseFormat: sarvamQuestionPaperSchema()
-            });
-            return normalizeQuestionPaper(chunkResponse);
-          }
-        );
-        // One unreadable chunk must not discard the questions recovered from the others.
-        if (!chunkQuestions) { failedChunks.push(index + 1); continue; }
-        console.log(`   ├─ Chunk ${index + 1}/${boundedOcrChunks.length}: ${chunkQuestions.length} question part(s).`);
-        questionSets.push(chunkQuestions);
-      }
-      if (failedChunks.length > 0) console.warn(`⚠️ [PHOTO QUESTION EXTRACTOR] Sarvam could not parse chunk(s): ${failedChunks.join(', ')}.`);
-      if (failedChunks.length === boundedOcrChunks.length) throw new Error(`Sarvam returned invalid question JSON for every OCR chunk after ${SARVAM_JSON_RETRY_DELAYS_MS.length + 1} attempts each.`);
-      extractedQuestions = mergeExtractedQuestions(questionSets);
-    } catch (error) {
-      sarvamFailure = error;
-      console.warn(`⚠️ [PHOTO QUESTION EXTRACTOR] Sarvam ${extractionFailureCategory(error)} failure; using Gemini fallback:`, error);
-      aiText = null;
+
+  console.log(`🇮🇳 [PHOTO QUESTION EXTRACTOR] Routing ${languageOrSubject} question paper through Sarvam Vision OCR...`);
+  try {
+    const ocrChunks = await performSarvamVisionOcrChunks(buffers, mimeTypes, languageOrSubject);
+    boundedOcrChunks = ocrChunks.flatMap((chunk) => splitQuestionPaperOcr(chunk));
+    console.log(`📄 [PHOTO QUESTION EXTRACTOR] Extracting questions from ${boundedOcrChunks.length} bounded OCR chunk(s).`);
+    const questionSets: Question[][] = [];
+    const failedChunks: number[] = [];
+    for (let index = 0; index < boundedOcrChunks.length; index++) {
+      const chunkQuestions = await retryForValidJson(
+        `Sarvam question JSON for OCR chunk ${index + 1}/${boundedOcrChunks.length}`,
+        async (attempt) => {
+          const chunkResponse = await callSarvamChatApi(`${prompt}\n\nThis is OCR chunk ${index + 1} of ${boundedOcrChunks.length}. Extract only complete questions visible in this chunk. If none are visible, return {"questions": []}.${attempt > 1 ? '\n\nYour previous reply was not valid JSON matching the schema. Return ONLY the JSON object, nothing else.' : ''}\n\nSARVAM VISION TRANSCRIPTION:\n${boundedOcrChunks[index]}`, 2, {
+            reasoningEffort: null,
+            maxTokens: 8192,
+            temperature: 0,
+            seed: 42,
+            responseFormat: sarvamQuestionPaperSchema()
+          });
+          return normalizeQuestionPaper(chunkResponse);
+        }
+      );
+      // One unreadable chunk must not discard the questions recovered from the others.
+      if (!chunkQuestions) { failedChunks.push(index + 1); continue; }
+      console.log(`   ├─ Chunk ${index + 1}/${boundedOcrChunks.length}: ${chunkQuestions.length} question part(s).`);
+      questionSets.push(chunkQuestions);
     }
-  } else {
-    aiText = await callGemini36Api(prompt, buffers, primaryMimeType);
+    if (failedChunks.length > 0) console.warn(`⚠️ [PHOTO QUESTION EXTRACTOR] Sarvam could not parse chunk(s): ${failedChunks.join(', ')}.`);
+    if (failedChunks.length === boundedOcrChunks.length) throw new Error(`Sarvam returned invalid question JSON for every OCR chunk after ${SARVAM_JSON_RETRY_DELAYS_MS.length + 1} attempts each.`);
+    extractedQuestions = mergeExtractedQuestions(questionSets);
+  } catch (error) {
+    sarvamFailure = error;
+    console.warn(`⚠️ [PHOTO QUESTION EXTRACTOR] Sarvam ${extractionFailureCategory(error)} failure; using Gemini fallback:`, error);
   }
-  const primaryQuestions = extractedQuestions || normalizeQuestionPaper(aiText);
-  if (primaryQuestions?.length) {
-    console.log(`🎯 [PHOTO QUESTION EXTRACTOR] Extracted ${primaryQuestions.length} questions via ${useSarvam ? 'Sarvam' : 'Gemini'}.`);
-    return primaryQuestions;
+
+  if (extractedQuestions?.length) {
+    console.log(`🎯 [PHOTO QUESTION EXTRACTOR] Extracted ${extractedQuestions.length} questions via Sarvam.`);
+    return extractedQuestions;
   }
-  if (useSarvam) {
-    if (!sarvamFailure) console.warn('⚠️ [PHOTO QUESTION EXTRACTOR] Sarvam schema validation failed; using Gemini fallback.');
-    let fallbackQuestions: Question[] | null = null;
-    if (boundedOcrChunks.length > 0) {
-      const questionSets: Question[][] = [];
-      const failedChunks: number[] = [];
-      for (let index = 0; index < boundedOcrChunks.length; index++) {
-        const fallbackText = await callGemini36Api(`${prompt}\n\nExtract only complete questions from OCR chunk ${index + 1} of ${boundedOcrChunks.length}. If none are visible, return {"questions": []}.\n\nOCR TRANSCRIPTION:\n${boundedOcrChunks[index]}`, null, 'text/plain', 3, getConfiguredGeminiModel());
-        const chunkQuestions = normalizeQuestionPaper(fallbackText);
-        // One unreadable chunk must not discard the questions recovered from the others.
-        if (!chunkQuestions) { failedChunks.push(index + 1); continue; }
-        console.log(`   ├─ Gemini chunk ${index + 1}/${boundedOcrChunks.length}: ${chunkQuestions.length} question part(s).`);
-        questionSets.push(chunkQuestions);
-      }
-      if (failedChunks.length > 0) console.warn(`⚠️ [PHOTO QUESTION EXTRACTOR] Gemini could not parse chunk(s): ${failedChunks.join(', ')}.`);
-      if (failedChunks.length === boundedOcrChunks.length) throw new Error('Gemini returned invalid question JSON for every OCR chunk.');
-      fallbackQuestions = mergeExtractedQuestions(questionSets);
-    } else {
-      const fallbackText = await callGemini36Api(prompt, buffers, primaryMimeType, 3, getConfiguredGeminiModel());
-      fallbackQuestions = normalizeQuestionPaper(fallbackText);
+
+  if (!sarvamFailure) console.warn('⚠️ [PHOTO QUESTION EXTRACTOR] Sarvam schema validation failed; using Gemini fallback.');
+  if (boundedOcrChunks.length > 0) {
+    const questionSets: Question[][] = [];
+    const failedChunks: number[] = [];
+    for (let index = 0; index < boundedOcrChunks.length; index++) {
+      const fallbackText = await callGemini36Api(
+        `${prompt}\n\nExtract only complete questions from OCR chunk ${index + 1} of ${boundedOcrChunks.length}. If none are visible, return {"questions": []}.\n\nOCR TRANSCRIPTION:\n${boundedOcrChunks[index]}`,
+        null,
+        'text/plain',
+        3,
+        getConfiguredGeminiModel(),
+        90000,
+        geminiExtractionOptions
+      );
+      const chunkQuestions = normalizeQuestionPaper(fallbackText);
+      // One unreadable chunk must not discard the questions recovered from the others.
+      if (!chunkQuestions) { failedChunks.push(index + 1); continue; }
+      console.log(`   ├─ Gemini chunk ${index + 1}/${boundedOcrChunks.length}: ${chunkQuestions.length} question part(s).`);
+      questionSets.push(chunkQuestions);
     }
-    if (fallbackQuestions?.length) {
+    if (failedChunks.length > 0) console.warn(`⚠️ [PHOTO QUESTION EXTRACTOR] Gemini could not parse chunk(s): ${failedChunks.join(', ')}.`);
+    if (failedChunks.length === boundedOcrChunks.length) throw new Error('Gemini returned invalid question JSON for every OCR chunk.');
+    const fallbackQuestions = mergeExtractedQuestions(questionSets);
+    if (fallbackQuestions.length > 0) {
       console.log(`🎯 [PHOTO QUESTION EXTRACTOR] Extracted ${fallbackQuestions.length} questions via Gemini fallback.`);
       return fallbackQuestions;
     }
+  } else {
+    const fallbackQuestions = await extractQuestionsViaGemini();
+    console.log(`🎯 [PHOTO QUESTION EXTRACTOR] Extracted ${fallbackQuestions.length} questions via Gemini fallback.`);
+    return fallbackQuestions;
   }
-  throw new Error(`Question extraction failed: ${useSarvam ? 'Sarvam and Gemini' : 'Gemini'} returned invalid question JSON.`);
+
+  throw new Error('Question extraction failed: Sarvam and Gemini did not return valid questions.');
 }

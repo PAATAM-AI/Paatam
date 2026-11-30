@@ -24,7 +24,8 @@ import {
   callGemini36Api, 
   getConfiguredGeminiModel,
   generateSingleQuestionReplacement,
-  generateQuestionImageOrDiagram
+  generateQuestionImageOrDiagram,
+  GeminiApiError
 } from '../services/aiService.js';
 import { performSarvamVisionOcr, shouldRouteOcrToSarvam, isHindiOrTelugu } from '../services/sarvamService.js';
 
@@ -149,6 +150,25 @@ router.post('/rag/extract-questions-from-image', uploadDisk.any(), optionalAuth,
       questionPaperUrl: questionPaperUrls[0] || ''
     });
   } catch (err: any) {
+    if (err instanceof GeminiApiError) {
+      const httpStatus =
+        err.errorCode === 'RATE_LIMITED'
+          ? 429
+          : err.errorCode === 'BLOCKED' || err.errorCode === 'EMPTY_RESPONSE' || err.errorCode === 'INVALID_REQUEST'
+            ? 422
+            : err.errorCode === 'TIMEOUT'
+              ? 504
+              : 502;
+      console.error(
+        `❌ Photo Question Extraction GeminiApiError [${err.correlationId}]: code=${err.errorCode} status=${err.statusCode ?? 'N/A'} model=${err.model} finishReason=${err.finishReason || 'N/A'}`
+      );
+      return res.status(httpStatus).json({
+        success: false,
+        message: err.message,
+        errorCode: err.errorCode,
+        correlationId: err.correlationId
+      });
+    }
     console.error('❌ Photo Question Extraction Error:', err);
     res.status(500).json({ success: false, message: err?.message || 'Error extracting questions from image' });
   }
