@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Users,
   FileCheck2,
@@ -34,8 +34,6 @@ export type SubjectPerformance = {
 export type TrendPoint = {
   label: string;
   score: number;
-  date?: string;
-  papers?: number;
 };
 
 export type CohortData = {
@@ -49,21 +47,21 @@ export type CohortData = {
 
 export type AnalyticsOverview = {
   totalStudents: number;
-  evaluatedStudents: number;
-  evaluatedSheets: number;
-  unlinkedEvaluations: number;
   totalClasses: number;
   totalAssignments: number;
   totalSubmissions: number;
-  pendingEvaluations: number;
-  failedEvaluations: number;
-  manualReviewEvaluations: number;
   avgScore: number | null;
-  evaluationCompletionRate: number | null;
   gradeDistribution: GradeDistribution;
   subjectPerformance: SubjectPerformance[];
   trend: TrendPoint[];
   cohorts: CohortData[];
+};
+
+type AnalyticsFilterOptions = {
+  academicYears: string[];
+  classes: Array<{ name: string; sections: string[] }>;
+  subjects: string[];
+  assessments: Array<{ id: string; title: string; subject: string; className: string }>;
 };
 
 export type RecentSubmission = {
@@ -99,48 +97,21 @@ export type StudentAnalyticsItem = {
 
 const DEFAULT_OVERVIEW: AnalyticsOverview = {
   totalStudents: 0,
-  evaluatedStudents: 0,
-  evaluatedSheets: 0,
-  unlinkedEvaluations: 0,
   totalClasses: 0,
   totalAssignments: 0,
   totalSubmissions: 0,
-  pendingEvaluations: 0,
-  failedEvaluations: 0,
-  manualReviewEvaluations: 0,
   avgScore: null,
-  evaluationCompletionRate: null,
   gradeDistribution: { A: 0, B: 0, C: 0, D: 0 },
   subjectPerformance: [],
   trend: [],
   cohorts: [],
 };
 
-type FilterOptions = {
-  academicYears: Array<{ startYear: number; label: string; isActive: boolean }>;
-  activeStartYear: number | null;
-  classes: Array<{ name: string; sections: string[] }>;
-  subjects: string[];
-  assessments: Array<{ id: string; title: string; subject: string; className: string }>;
-};
-
-const EMPTY_FILTER_OPTIONS: FilterOptions = {
+const EMPTY_FILTER_OPTIONS: AnalyticsFilterOptions = {
   academicYears: [],
-  activeStartYear: null,
   classes: [],
   subjects: [],
   assessments: [],
-};
-
-// Re-fetch when the tab regains focus only if the data is older than this (no polling).
-const FOCUS_REFRESH_MIN_AGE_MS = 30_000;
-
-const getStoredBranchId = () => {
-  try {
-    return localStorage.getItem('paatam_branch_id') || '';
-  } catch {
-    return '';
-  }
 };
 
 const formatScore = (score: number | null) =>
@@ -202,14 +173,10 @@ export default function Analytics({ initialView = 'analytics' }: AnalyticsProps)
   const [currentView, setCurrentView] = useState<'analytics' | 'studentsList' | 'learningGaps'>(initialView);
 
   const [overview, setOverview] = useState<AnalyticsOverview>(DEFAULT_OVERVIEW);
+  const [filterOptions, setFilterOptions] = useState<AnalyticsFilterOptions>(EMPTY_FILTER_OPTIONS);
   const [students, setStudents] = useState<StudentAnalyticsItem[]>([]);
   const [isLoading, setIsLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [periodNote, setPeriodNote] = useState<string | null>(null);
-  const [lastUpdated, setLastUpdated] = useState<number | null>(null);
-  const [refreshKey, setRefreshKey] = useState(0);
-  const [filterOptions, setFilterOptions] = useState<FilterOptions>(EMPTY_FILTER_OPTIONS);
-  const [filtersReady, setFiltersReady] = useState(false);
+  const [apiError, setApiError] = useState<string | null>(null);
 
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedClass, setSelectedClass] = useState('All Classes');
@@ -217,8 +184,7 @@ export default function Analytics({ initialView = 'analytics' }: AnalyticsProps)
   const [selectedSubject, setSelectedSubject] = useState('All Subjects');
   const [selectedAssessment, setSelectedAssessment] = useState('All Assessments');
   const [selectedPeriod, setSelectedPeriod] = useState('This Term');
-  // Empty string = no academic-year filter (used until the configured active year is loaded, or if none is configured).
-  const [academicYear, setAcademicYear] = useState('');
+  const [academicYear, setAcademicYear] = useState('2026–2027');
 
   const [selectedStudent, setSelectedStudent] = useState<StudentAnalyticsItem | null>(null);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -226,107 +192,91 @@ export default function Analytics({ initialView = 'analytics' }: AnalyticsProps)
 
   const pageSize = 5;
 
-  const filtersInitialisedRef = useRef(false);
-
-  // Authorized filter options (classes, sections, subjects, assessments, academic years) come from the database.
   useEffect(() => {
-    let cancelled = false;
-
-    async function loadFilterOptions() {
-      try {
-        const params = new URLSearchParams();
-        const branchId = getStoredBranchId();
-        if (branchId) params.set('branchId', branchId);
-        const response = await fetch(`${API_BASE_URL}/api/analytics/filters?${params.toString()}`, { cache: 'no-store' });
-        const data: any = await response.json().catch(() => null);
-        if (cancelled) return;
-        if (response.ok && data?.success) {
-          setFilterOptions({
-            academicYears: Array.isArray(data.academicYears) ? data.academicYears : [],
-            activeStartYear: data.activeStartYear ?? null,
-            classes: Array.isArray(data.classes) ? data.classes : [],
-            subjects: Array.isArray(data.subjects) ? data.subjects : [],
-            assessments: Array.isArray(data.assessments) ? data.assessments : [],
-          });
-          if (!filtersInitialisedRef.current) {
-            setAcademicYear(data.activeStartYear ? String(data.activeStartYear) : '');
-          }
-        }
-      } catch {
-        // The main analytics request below reports connectivity problems.
-      } finally {
-        filtersInitialisedRef.current = true;
-        if (!cancelled) setFiltersReady(true);
-      }
-    }
-
-    void loadFilterOptions();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [refreshKey]);
-
-  useEffect(() => {
-    if (!filtersReady) return;
     let cancelled = false;
 
     async function loadAnalytics() {
       setIsLoading(true);
-      setLoadError(null);
+      setApiError(null);
 
       try {
-        const params = new URLSearchParams({ period: selectedPeriod });
-        const branchId = getStoredBranchId();
-        if (branchId) params.set('branchId', branchId);
-        if (academicYear) params.set('startYear', academicYear);
-        if (selectedClass !== 'All Classes') params.set('class', selectedClass);
-        if (selectedSection !== 'All Sections') params.set('section', selectedSection);
-        if (selectedSubject !== 'All Subjects') params.set('subject', selectedSubject);
-        if (selectedAssessment !== 'All Assessments') params.set('assessmentId', selectedAssessment);
-        const query = params.toString();
+        const queryParams = new URLSearchParams({
+          period: selectedPeriod,
+          ...(academicYear !== 'All Years' && { year: academicYear }),
+          ...(selectedClass !== 'All Classes' && { class: selectedClass }),
+          ...(selectedSection !== 'All Sections' && { section: selectedSection }),
+          ...(selectedSubject !== 'All Subjects' && { subject: selectedSubject }),
+          ...(selectedAssessment !== 'All Assessments' && { assessmentId: selectedAssessment }),
+        });
 
         const [overviewResponse, studentsResponse] = await Promise.all([
-          fetch(`${API_BASE_URL}/api/analytics/overview?${query}`, { cache: 'no-store' }),
-          fetch(`${API_BASE_URL}/api/analytics/students?${query}`, { cache: 'no-store' }),
+          fetch(`${API_BASE_URL}/api/analytics/overview?${queryParams.toString()}`, { cache: 'no-store' }),
+          fetch(`${API_BASE_URL}/api/analytics/students?${queryParams.toString()}`, { cache: 'no-store' }),
         ]);
 
-        const overviewData: any = await overviewResponse.json().catch(() => null);
-        const studentsData: any = await studentsResponse.json().catch(() => null);
+        let overviewData: any = null;
+        let studentsData: any = null;
+
+        try {
+          overviewData = await overviewResponse.json();
+        } catch {
+          overviewData = null;
+        }
+
+        try {
+          studentsData = await studentsResponse.json();
+        } catch {
+          studentsData = null;
+        }
 
         if (cancelled) return;
 
-        const overviewOk = overviewResponse.ok && overviewData?.success && overviewData?.stats;
-        const studentsOk = studentsResponse.ok && studentsData?.success && Array.isArray(studentsData.students);
-
-        if (!overviewOk || !studentsOk) {
-          setLoadError(
-            overviewData?.message ||
-              studentsData?.message ||
-              'Student analytics could not be loaded. Please retry.',
-          );
-          return;
+        if (overviewResponse.ok && overviewData?.success && overviewData?.stats) {
+          setOverview({
+            ...DEFAULT_OVERVIEW,
+            ...overviewData.stats,
+            gradeDistribution: {
+              ...DEFAULT_OVERVIEW.gradeDistribution,
+              ...overviewData.stats.gradeDistribution,
+            },
+            subjectPerformance: Array.isArray(overviewData.stats.subjectPerformance)
+              ? overviewData.stats.subjectPerformance
+              : [],
+            trend: Array.isArray(overviewData.stats.trend) ? overviewData.stats.trend : [],
+            cohorts: Array.isArray(overviewData.stats.cohorts) ? overviewData.stats.cohorts : [],
+          });
+          if (overviewData.filterOptions) {
+            setFilterOptions({
+              academicYears: Array.isArray(overviewData.filterOptions.academicYears)
+                ? overviewData.filterOptions.academicYears
+                : [],
+              classes: Array.isArray(overviewData.filterOptions.classes)
+                ? overviewData.filterOptions.classes
+                : [],
+              subjects: Array.isArray(overviewData.filterOptions.subjects)
+                ? overviewData.filterOptions.subjects
+                : [],
+              assessments: Array.isArray(overviewData.filterOptions.assessments)
+                ? overviewData.filterOptions.assessments
+                : [],
+            });
+          }
+        } else {
+          setOverview(DEFAULT_OVERVIEW);
+          setApiError(overviewData?.message || 'Unable to load student analytics. Please try again.');
         }
 
-        setOverview({
-          ...DEFAULT_OVERVIEW,
-          ...overviewData.stats,
-          gradeDistribution: {
-            ...DEFAULT_OVERVIEW.gradeDistribution,
-            ...overviewData.stats.gradeDistribution,
-          },
-          subjectPerformance: Array.isArray(overviewData.stats.subjectPerformance)
-            ? overviewData.stats.subjectPerformance
-            : [],
-          trend: Array.isArray(overviewData.stats.trend) ? overviewData.stats.trend : [],
-          cohorts: Array.isArray(overviewData.stats.cohorts) ? overviewData.stats.cohorts : [],
-        });
-        setStudents(studentsData.students);
-        setPeriodNote(overviewData.scope?.periodNote || null);
-        setLastUpdated(Date.now());
+        if (studentsResponse.ok && studentsData?.success && Array.isArray(studentsData.students)) {
+          setStudents(studentsData.students);
+        } else {
+          setStudents([]);
+          setApiError(studentsData?.message || 'Unable to load student analytics. Please try again.');
+        }
       } catch {
         if (!cancelled) {
-          setLoadError('Unable to reach the analytics service. Check your connection and retry.');
+          setOverview(DEFAULT_OVERVIEW);
+          setStudents([]);
+          setApiError('Unable to reach the analytics service. Please check your connection and try again.');
         }
       } finally {
         if (!cancelled) {
@@ -340,62 +290,58 @@ export default function Analytics({ initialView = 'analytics' }: AnalyticsProps)
     return () => {
       cancelled = true;
     };
-  }, [
-    filtersReady,
-    academicYear,
-    selectedClass,
-    selectedSection,
-    selectedSubject,
-    selectedAssessment,
-    selectedPeriod,
-    refreshKey,
-  ]);
+  }, [academicYear, selectedClass, selectedSection, selectedSubject, selectedAssessment, selectedPeriod]);
 
-  // Refetch when the user returns to this tab (e.g. after grading elsewhere). Not polling, not a realtime stream.
-  useEffect(() => {
-    const refreshIfStale = () => {
-      if (document.visibilityState === 'hidden' || isLoading) return;
-      if (lastUpdated !== null && Date.now() - lastUpdated < FOCUS_REFRESH_MIN_AGE_MS) return;
-      setRefreshKey((key) => key + 1);
-    };
-
-    window.addEventListener('focus', refreshIfStale);
-    document.addEventListener('visibilitychange', refreshIfStale);
-
-    return () => {
-      window.removeEventListener('focus', refreshIfStale);
-      document.removeEventListener('visibilitychange', refreshIfStale);
-    };
-  }, [isLoading, lastUpdated]);
+  const academicYearOptions = useMemo(() => {
+    const set = new Set<string>(['2026–2027', ...filterOptions.academicYears]);
+    return Array.from(set).sort((a, b) => b.localeCompare(a));
+  }, [filterOptions.academicYears]);
 
   const classOptions = useMemo(
-    () => filterOptions.classes.map((item) => item.name),
-    [filterOptions.classes],
+    () =>
+      filterOptions.classes.length > 0
+        ? filterOptions.classes.map((item) => item.name)
+        : Array.from(new Set(students.map((student) => student.className).filter(Boolean))).sort(),
+    [filterOptions.classes, students],
   );
 
-  const sectionOptions = useMemo(
-    () =>
-      Array.from(
+  const sectionOptions = useMemo(() => {
+    if (filterOptions.classes.length > 0) {
+      return Array.from(
         new Set(
           filterOptions.classes
             .filter((item) => selectedClass === 'All Classes' || item.name === selectedClass)
             .flatMap((item) => item.sections),
         ),
-      ).sort(),
-    [filterOptions.classes, selectedClass],
-  );
-
-  const subjectOptions = filterOptions.subjects;
-
-  const assessmentOptions = useMemo(
-    () =>
-      filterOptions.assessments.filter(
-        (item) =>
-          (selectedSubject === 'All Subjects' || item.subject === selectedSubject) &&
-          (selectedClass === 'All Classes' || item.className === selectedClass),
+      ).sort();
+    }
+    return Array.from(
+      new Set(
+        students
+          .filter(
+            (student) =>
+              selectedClass === 'All Classes' ||
+              student.className === selectedClass,
+          )
+          .map((student) => student.sectionName)
+          .filter((sec) => sec && sec !== '—'),
       ),
-    [filterOptions.assessments, selectedSubject, selectedClass],
-  );
+    ).sort();
+  }, [filterOptions.classes, students, selectedClass]);
+
+  const subjectOptions = useMemo(() => {
+    return filterOptions.subjects.length > 0
+      ? filterOptions.subjects
+      : overview.subjectPerformance.map((subject) => subject.subject).filter(Boolean);
+  }, [filterOptions.subjects, overview.subjectPerformance]);
+
+  const assessmentOptions = useMemo(() => {
+    return filterOptions.assessments.filter(
+      (item) =>
+        (selectedClass === 'All Classes' || item.className === selectedClass) &&
+        (selectedSubject === 'All Subjects' || item.subject === selectedSubject),
+    );
+  }, [filterOptions.assessments, selectedClass, selectedSubject]);
 
   const filteredStudents = useMemo(() => {
     const query = searchTerm.trim().toLowerCase();
@@ -481,13 +427,10 @@ export default function Analytics({ initialView = 'analytics' }: AnalyticsProps)
     }));
   }, [overview.subjectPerformance]);
 
-  const hasData = !isLoading && !loadError;
   const totalStudents = overview.totalStudents;
   const totalAssignments = overview.totalAssignments;
   const totalSubmissions = overview.totalSubmissions;
   const averageScore = overview.avgScore;
-  const rosterWithoutLinks =
-    hasData && overview.totalStudents === 0 && overview.evaluatedSheets > 0;
 
   function toggleStudent(studentId: string) {
     setSelectedIds((previous) =>
@@ -571,12 +514,9 @@ export default function Analytics({ initialView = 'analytics' }: AnalyticsProps)
                   value={academicYear}
                   onChange={(event) => setAcademicYear(event.target.value)}
                 >
-                  <option value="">All Years</option>
-                  {filterOptions.academicYears.map((year) => (
-                    <option key={year.startYear} value={String(year.startYear)}>
-                      {year.label}
-                      {year.isActive ? ' (Active)' : ''}
-                    </option>
+                  <option>All Years</option>
+                  {academicYearOptions.map((yr) => (
+                    <option key={yr}>{yr}</option>
                   ))}
                 </select>
                 <ChevronDown size={15} />
@@ -672,37 +612,19 @@ export default function Analytics({ initialView = 'analytics' }: AnalyticsProps)
               </div>
             </label>
           </section>
-
-          <div className="analytics-refresh-row" style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap', fontSize: 13, color: '#64748b' }}>
-            <button
-              type="button"
-              className="analytics-view-all"
-              onClick={() => setRefreshKey((key) => key + 1)}
-              disabled={isLoading}
-            >
-              {isLoading ? 'Refreshing…' : 'Refresh data'}
-            </button>
-            {lastUpdated && !loadError && (
-              <span>Updated {new Date(lastUpdated).toLocaleTimeString()} · refreshes when you return to this tab</span>
-            )}
-            {periodNote && selectedPeriod === 'This Term' && <span>{periodNote}</span>}
-          </div>
         </header>
-      )}
-
-      {loadError && (
-        <div className="analytics-empty-chart" role="alert">
-          {loadError}{' '}
-          <button type="button" className="analytics-view-all" onClick={() => setRefreshKey((key) => key + 1)}>
-            Retry
-          </button>
-        </div>
       )}
 
       {isLoading && (
         <div className="analytics-loading">
           <span className="analytics-spinner" />
           Loading student analytics…
+        </div>
+      )}
+
+      {!isLoading && apiError && (
+        <div className="analytics-empty-chart" role="alert">
+          {apiError}
         </div>
       )}
 
@@ -717,16 +639,14 @@ export default function Analytics({ initialView = 'analytics' }: AnalyticsProps)
                 <div className="analytics-kpi-icon">
                   <Users size={18} />
                 </div>
-                <span className="analytics-kpi-tag">Enrollment</span>
+                <span className="analytics-kpi-tag">Students</span>
               </div>
-              <div className="analytics-kpi-label">Total Students</div>
+              <div className="analytics-kpi-label">Evaluated Students</div>
               <div className="analytics-kpi-value">
-                {hasData ? totalStudents.toLocaleString() : '—'}
+                {isLoading || apiError ? '—' : totalStudents.toLocaleString()}
               </div>
               <div className="analytics-kpi-caption">
-                {hasData && overview.evaluatedStudents > 0
-                  ? `Students in roster · ${overview.evaluatedStudents} with evaluated papers`
-                  : 'Registered students in this scope'}
+                Distinct students evaluated
               </div>
             </article>
 
@@ -737,12 +657,12 @@ export default function Analytics({ initialView = 'analytics' }: AnalyticsProps)
                 </div>
                 <span className="analytics-kpi-tag">Assessments</span>
               </div>
-              <div className="analytics-kpi-label">Assessments Assigned</div>
+              <div className="analytics-kpi-label">Evaluated Assessments</div>
               <div className="analytics-kpi-value">
-                {hasData ? totalAssignments.toLocaleString() : '—'}
+                {isLoading || apiError ? '—' : totalAssignments.toLocaleString()}
               </div>
               <div className="analytics-kpi-caption">
-                {totalAssignments > 0 ? 'Dispatched assessments' : 'No assessments assigned yet'}
+                {totalAssignments > 0 ? 'Assessments with graded papers' : 'No evaluated assessments yet'}
               </div>
             </article>
 
@@ -755,12 +675,10 @@ export default function Analytics({ initialView = 'analytics' }: AnalyticsProps)
               </div>
               <div className="analytics-kpi-label">Submitted Assessments</div>
               <div className="analytics-kpi-value">
-                {hasData ? totalSubmissions.toLocaleString() : '—'}
+                {isLoading || apiError ? '—' : totalSubmissions.toLocaleString()}
               </div>
               <div className="analytics-kpi-caption">
-                {hasData
-                  ? `${overview.evaluatedSheets} evaluated · ${overview.pendingEvaluations + overview.manualReviewEvaluations} pending/review · ${overview.failedEvaluations} failed`
-                  : 'Recorded submissions'}
+                Evaluated answer sheets
               </div>
             </article>
 
@@ -773,28 +691,13 @@ export default function Analytics({ initialView = 'analytics' }: AnalyticsProps)
               </div>
               <div className="analytics-kpi-label">Class Average Score</div>
               <div className="analytics-kpi-value">
-                {hasData ? formatScore(averageScore) : '—'}
+                {isLoading || apiError ? '—' : formatScore(averageScore)}
               </div>
               <div className="analytics-kpi-caption">
-                {hasData && averageScore !== null
-                  ? 'Mean of evaluated answer-sheet percentages'
-                  : 'Awaiting completed evaluations'}
+                {averageScore !== null ? 'Average across evaluated papers' : 'Awaiting graded submissions'}
               </div>
             </article>
           </section>
-
-          {hasData && overview.evaluatedSheets > 0 && (
-            <p style={{ margin: '4px 0 12px', fontSize: 13, color: '#475569' }}>
-              {overview.evaluatedSheets} evaluated answer sheet{overview.evaluatedSheets === 1 ? '' : 's'} ·{' '}
-              {overview.evaluatedStudents} identified student{overview.evaluatedStudents === 1 ? '' : 's'} ·{' '}
-              {overview.unlinkedEvaluations} not linked to a roster student
-              {rosterWithoutLinks
-                ? '. No registered students exist in this scope, so these sheets count toward assessment-level metrics only.'
-                : overview.unlinkedEvaluations > 0
-                  ? ' (included in class, subject and trend metrics, excluded from individual student scores).'
-                  : '.'}
-            </p>
-          )}
 
           <section className="analytics-chart-grid">
             <article className="analytics-panel analytics-trend-panel">
@@ -809,7 +712,7 @@ export default function Analytics({ initialView = 'analytics' }: AnalyticsProps)
               </div>
 
               <div className="analytics-trend-summary">
-                <strong>Latest completed assessments (loaded from the database)</strong>
+                <strong>Evaluated assessment trend</strong>
               </div>
 
               {trend.points.length > 0 ? (
@@ -896,7 +799,7 @@ export default function Analytics({ initialView = 'analytics' }: AnalyticsProps)
                 </div>
               ) : (
                 <div className="analytics-empty-chart">
-                  {isLoading ? 'Loading assessment trend…' : loadError ? 'Trend unavailable until the data loads.' : 'No completed evaluations in this scope yet. Evaluated answer sheets appear here after you refresh.'}
+                  No graded assessments recorded yet. Submissions graded in Scan &amp; Grade will populate this trend automatically.
                 </div>
               )}
             </article>
@@ -943,7 +846,7 @@ export default function Analytics({ initialView = 'analytics' }: AnalyticsProps)
                 </>
               ) : (
                 <div className="analytics-empty-chart">
-                  {isLoading ? 'Loading subject averages…' : loadError ? 'Subject averages unavailable until the data loads.' : 'No completed evaluations with a subject in this scope yet.'}
+                  No subject-specific submissions evaluated yet.
                 </div>
               )}
             </article>
@@ -988,7 +891,7 @@ export default function Analytics({ initialView = 'analytics' }: AnalyticsProps)
               </div>
             ) : (
               <div className="analytics-empty-chart">
-                {isLoading ? 'Loading cohorts…' : loadError ? 'Cohorts unavailable until the data loads.' : 'Cohorts form once registered students have completed evaluations.'}
+                Student cohorts will automatically form once assessments are evaluated and scored in Supabase.
               </div>
             )}
           </section>
@@ -1106,7 +1009,7 @@ export default function Analytics({ initialView = 'analytics' }: AnalyticsProps)
                                   : 'low'
                             }`}
                           >
-                            {student.testsTaken > 0 ? `${score}%` : '—'}
+                            {score}%
                           </span>
                         </td>
 
