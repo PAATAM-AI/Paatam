@@ -1,7 +1,25 @@
 import { PDFDocument } from 'pdf-lib';
+import { Type, type Schema } from '@google/genai';
 import { rasterizePdfPageRange, rasterizePdfHeaders } from './pdfRasterService.js';
 import { callGemini36Api, getConfiguredGeminiModel, cleanAndParseJsonArray } from './aiService.js';
 import { supabase } from '../db/supabase.js';
+
+function geminiHeaderClassificationSchema(): Schema {
+  return {
+    type: Type.ARRAY,
+    items: {
+      type: Type.OBJECT,
+      properties: {
+        pageNumber: { type: Type.NUMBER },
+        hasNewStudentHeader: { type: Type.BOOLEAN },
+        studentName: { type: Type.STRING },
+        rollNo: { type: Type.STRING },
+        isSupplementary: { type: Type.BOOLEAN }
+      },
+      required: ['pageNumber', 'hasNewStudentHeader']
+    }
+  };
+}
 
 export interface SplitProgressUpdate {
   current: number;
@@ -347,8 +365,13 @@ Return ONLY a valid JSON array of objects (one per page in order):
     prompt,
     headers.map(h => h.buffer),
     'image/jpeg',
-    4,
-    model
+    3,
+    model,
+    90000,
+    {
+      jsonMode: true,
+      responseSchema: geminiHeaderClassificationSchema()
+    }
   );
 
   const fallbackResults: HeaderClassification[] = headers.map(h => ({

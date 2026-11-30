@@ -7,7 +7,7 @@ import { evaluateStudentAnswerAgainstPdf } from '../services/ragService.js';
 import { createBatchJob, getBatchJob, removeSubmissionFromBatchJobs } from '../services/batchService.js';
 import { sendAndLogParentNotification } from '../services/notificationService.js';
 import { supportsSarvamDocumentLanguage, isHindiOrTelugu } from '../services/sarvamService.js';
-import { getConfiguredGeminiModel } from '../services/aiService.js';
+import { getConfiguredGeminiModel, GeminiApiError } from '../services/aiService.js';
 
 const router = Router();
 
@@ -198,6 +198,31 @@ router.post('/submissions', uploadDisk.any(), optionalAuth, async (req: Authenti
 
     res.json({ success: true, submission: newSubmission });
   } catch (err: any) {
+    if (err instanceof GeminiApiError) {
+      const httpStatus =
+        err.errorCode === 'RATE_LIMITED'
+          ? 429
+          : err.errorCode === 'BLOCKED' || err.errorCode === 'EMPTY_RESPONSE' || err.errorCode === 'INVALID_REQUEST'
+            ? 422
+            : err.errorCode === 'TIMEOUT'
+              ? 504
+              : 502;
+      console.error(
+        `❌ Submission GeminiApiError [${err.correlationId}]: code=${err.errorCode} status=${err.statusCode ?? 'N/A'} model=${err.model} finishReason=${err.finishReason || 'N/A'}`
+      );
+      if (persistedSubmissionId) {
+        await supabase.from('submissions').update({
+          status: 'failed',
+          feedback: err.message
+        }).eq('id', persistedSubmissionId);
+      }
+      return res.status(httpStatus).json({
+        success: false,
+        message: err.message,
+        errorCode: err.errorCode,
+        correlationId: err.correlationId
+      });
+    }
     console.error('❌ Submission Error:', err);
     if (persistedSubmissionId) {
       await supabase.from('submissions').update({

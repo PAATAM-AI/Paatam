@@ -784,58 +784,73 @@ export function canonicalQuestionKey(value: unknown): string | null {
 }
 
 function getAssignedQuestionKey(question: Question, index: number): string {
-  if (question.questionNo) return canonicalQuestionKey(question.questionNo) || `q${ index + 1 } `;
+  if (question.questionNo) return canonicalQuestionKey(question.questionNo) || `q${index + 1}`;
   if (question.number || question.partLabel) {
     const base = canonicalQuestionKey(question.number || index + 1) || String(index + 1);
     const part = question.partLabel ? canonicalQuestionKey(question.partLabel) : '';
-    return `${ base }${ part } `;
+    return `${base}${part}`;
   }
-  if (question.id) return canonicalQuestionKey(question.id) || `q${ index + 1 } `;
-  return `q${ index + 1 } `;
+  if (question.id) return canonicalQuestionKey(question.id) || `q${index + 1}`;
+  return `q${index + 1}`;
+}
+
+export function geminiEvaluationSchema(): Schema {
+  return {
+    type: Type.OBJECT,
+    properties: {
+      ocrText: { type: Type.STRING },
+      excelledAreas: {
+        type: Type.ARRAY,
+        items: { type: Type.STRING }
+      },
+      knowledgeGaps: {
+        type: Type.ARRAY,
+        items: { type: Type.STRING }
+      },
+      feedback: { type: Type.STRING },
+      socraticHint: { type: Type.STRING },
+      questionEvaluations: {
+        type: Type.ARRAY,
+        items: {
+          type: Type.OBJECT,
+          properties: {
+            questionNo: { type: Type.STRING },
+            questionText: { type: Type.STRING },
+            benchmarkKey: { type: Type.STRING },
+            studentAnswerSnippet: { type: Type.STRING },
+            scorePercent: { type: Type.NUMBER },
+            status: { type: Type.STRING },
+            reasoning: { type: Type.STRING },
+            feedback: { type: Type.STRING }
+          },
+          required: [
+            'questionNo',
+            'benchmarkKey',
+            'studentAnswerSnippet',
+            'scorePercent',
+            'reasoning',
+            'feedback'
+          ]
+        }
+      }
+    },
+    required: [
+      'excelledAreas',
+      'knowledgeGaps',
+      'feedback',
+      'socraticHint',
+      'questionEvaluations'
+    ]
+  };
 }
 
 export function validateEvaluationPayload(rawPayload: any, assignedQuestions: Question[]): any[] {
-  if (!rawPayload || typeof rawPayload !== 'object') {
+  if (!rawPayload || typeof rawPayload !== 'object' || Array.isArray(rawPayload)) {
     throw new Error('AI evaluation payload is not a JSON object.');
   }
 
   if (!Array.isArray(rawPayload.questionEvaluations)) {
     throw new Error('AI evaluation payload is missing a questionEvaluations array.');
-  }
-
-  const expectedCount = assignedQuestions.length || rawPayload.questionEvaluations.length;
-  if (rawPayload.questionEvaluations.length !== expectedCount) {
-    console.warn(`⚠️ [EVALUATION] AI evaluation returned ${rawPayload.questionEvaluations.length} items (expected ${expectedCount}). Missing questions will be credited as unattempted.`);
-  }
-
-  const seenKeys = new Set<string>();
-  const validatedList: any[] = [];
-  for (const item of rawPayload.questionEvaluations) {
-    if (!item || typeof item !== 'object') continue;
-    const key = canonicalQuestionKey(item.questionNo ?? item.questionNumber ?? item.id ?? item.number);
-    if (!key) continue;
-    if (seenKeys.has(key)) continue; // ignore duplicate keys instead of crashing
-    seenKeys.add(key);
-
-    let numericScore = Number(item.scorePercent);
-    if (!Number.isFinite(numericScore)) {
-      numericScore = 0;
-    } else {
-      numericScore = Math.max(0, Math.min(100, Math.round(numericScore)));
-    }
-    item.scorePercent = numericScore;
-
-    if (typeof item.reasoning !== 'string' || !item.reasoning.trim()) {
-      item.reasoning = (typeof item.feedback === 'string' && item.feedback.trim())
-        ? item.feedback.trim()
-        : (numericScore > 0 ? 'Evaluated against question benchmark criteria.' : 'No relevant answer detected.');
-    }
-    if (typeof item.feedback !== 'string' || !item.feedback.trim()) {
-      item.feedback = item.reasoning || (numericScore >= 90 ? 'Correct response.' : 'Review question key concepts.');
-    }
-    if (typeof item.studentAnswerSnippet !== 'string') {
-      item.studentAnswerSnippet = 'No answer detected in the scanned paper.';
-    }
   }
 
   if (Array.isArray(rawPayload.excelledAreas) && rawPayload.excelledAreas.some((item: unknown) => typeof item !== 'string')) {
@@ -845,7 +860,54 @@ export function validateEvaluationPayload(rawPayload: any, assignedQuestions: Qu
     throw new Error('AI evaluation knowledgeGaps must be an array of strings only.');
   }
 
-  return rawPayload.questionEvaluations;
+  const seenKeys = new Set<string>();
+  const validatedList: any[] = [];
+  for (const item of rawPayload.questionEvaluations) {
+    if (!item || typeof item !== 'object') {
+      throw new Error('AI evaluation contains a non-object questionEvaluation entry.');
+    }
+    const key = canonicalQuestionKey(item.questionNo ?? item.questionNumber ?? item.id ?? item.number);
+    if (!key) {
+      throw new Error('AI evaluation item is missing a valid questionNo identifier.');
+    }
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
+
+    const numericScore = Number(item.scorePercent);
+    if (!Number.isFinite(numericScore)) {
+      throw new Error(`AI evaluation item "${item.questionNo ?? key}" has a non-numeric scorePercent.`);
+    }
+    item.scorePercent = Math.max(0, Math.min(100, Math.round(numericScore)));
+
+    if (typeof item.reasoning !== 'string' || !item.reasoning.trim()) {
+      throw new Error(`AI evaluation item "${item.questionNo ?? key}" is missing reasoning.`);
+    }
+    if (typeof item.feedback !== 'string' || !item.feedback.trim()) {
+      item.feedback = item.reasoning.trim();
+    }
+    if (typeof item.studentAnswerSnippet !== 'string') {
+      item.studentAnswerSnippet = 'No answer detected in the scanned paper.';
+    }
+    validatedList.push(item);
+  }
+
+  if (assignedQuestions.length > 0) {
+    if (validatedList.length < assignedQuestions.length) {
+      throw new Error(
+        `AI evaluation payload is incomplete: returned ${validatedList.length} of ${assignedQuestions.length} expected question evaluation(s).`
+      );
+    }
+    const missingQuestions = assignedQuestions
+      .map((q, idx) => ({ label: q.questionNo || q.number || `Q${idx + 1}`, key: getAssignedQuestionKey(q, idx) }))
+      .filter((entry) => !seenKeys.has(entry.key));
+    if (missingQuestions.length > 0 && validatedList.length !== assignedQuestions.length) {
+      throw new Error(
+        `AI evaluation payload is missing expected question(s): ${missingQuestions.map((m) => m.label).slice(0, 5).join(', ')}.`
+      );
+    }
+  }
+
+  return validatedList;
 }
 
 export function chunkArray<T>(items: T[], batchSize: number): T[][] {
@@ -964,8 +1026,11 @@ function buildQuestionBatchPrompt(
 ): string {
   const instructionHeader = `You are an expert teacher evaluating batch ${ batchIndex + 1 } of ${ totalBatches } (${ batchQuestions.length } question(s)) from a student's handwritten paper for ${language}.`;
   const questionList = batchQuestions.map((q, idx) => {
-    const questionNumber = q.questionNo || q.number || `Q${idx + 1}`;
-    const properLabel = q.partLabel ? `${questionNumber}(${q.partLabel})` : questionNumber;
+    const properLabel = q.questionNo
+      ? q.questionNo
+      : q.partLabel
+        ? `${q.number || idx + 1}(${q.partLabel})`
+        : q.number || `Q${idx + 1}`;
     return `Question ${properLabel}: "${q.text}" (Maximum marks: ${q.marks || 1}; Extracted paper key: "${q.correctAnswer || q.rubricKey || 'Unavailable'}")`;
   }).join('\n');
   const schemeBlock = markingSchemeText.trim()
@@ -1188,10 +1253,13 @@ export function normalizeQuestionEvaluations(
       reasoning,
       feedback
     };
-  }).map((evaluation) => ({
-    ...evaluation,
-    earnedMarks: Math.round((evaluation.marks * evaluation.scorePercent / 100) * 100) / 100
-  }));
+  }).map((evaluation) => {
+    const rawEarned = Math.round((evaluation.marks * evaluation.scorePercent / 100) * 100) / 100;
+    return {
+      ...evaluation,
+      earnedMarks: Math.max(0, Math.min(evaluation.marks, rawEarned))
+    };
+  });
 }
 
 function sarvamEvaluationSchema(questionCount: number): Record<string, unknown> {
@@ -1338,17 +1406,75 @@ Return ONLY a valid JSON object matching this structure:
 
   console.log(`🧩 [EVALUATION PLAN] ${safeQuestionBatches.length} model call(s) planned: ${safeQuestionBatches.map((batch) => batch.length).join(', ')} question(s) per call.`);
 
-  const evaluateQuestionBatch = async (batchQuestions: Question[], batchIndex: number, totalBatches: number): Promise<any> => {
+  const resolvedModelName = evaluationModel === 'sarvam'
+    ? 'sarvam'
+    : (evaluationModel || getConfiguredGeminiModel()).trim();
+
+  const geminiGradingOptions: GeminiCallOptions = {
+    jsonMode: true,
+    responseSchema: geminiEvaluationSchema(),
+    throwOnError: true
+  };
+
+  const parseAndValidateBatchResponse = (
+    batchText: string,
+    batchQuestions: Question[],
+    batchLabel: string
+  ): { parsed: any; questionEvaluations: QuestionEvaluation[] } => {
+    const correlationId = crypto.randomBytes(4).toString('hex');
+    const parsed = parseCompleteQuestionJson(batchText);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      console.error(
+        `❌ [EVALUATION PARSE ERROR][${correlationId}] batch=${batchLabel} model=${resolvedModelName} jsonMode=true schema=true responseLen=${batchText.length} category=JSON_SYNTAX_OR_TRUNCATED`
+      );
+      throw new GeminiApiError({
+        message: `Grading failed for batch ${batchLabel}: AI returned invalid or incomplete JSON (model: ${resolvedModelName}, responseLen: ${batchText.length}, ref: ${correlationId}).`,
+        errorCode: 'INVALID_JSON',
+        model: resolvedModelName,
+        correlationId,
+        statusCode: 502,
+        retryable: false
+      });
+    }
+
+    try {
+      const rawEvaluations = validateEvaluationPayload(parsed, batchQuestions);
+      const questionEvaluations = normalizeQuestionEvaluations(rawEvaluations, batchQuestions, existingOcrText);
+      return { parsed, questionEvaluations };
+    } catch (validationErr: any) {
+      const detail = String(validationErr?.message || validationErr || 'Schema validation failed');
+      console.error(
+        `❌ [EVALUATION SCHEMA ERROR][${correlationId}] batch=${batchLabel} model=${resolvedModelName} jsonMode=true schema=true responseLen=${batchText.length} category=SCHEMA_MISMATCH detail=${detail}`
+      );
+      throw new GeminiApiError({
+        message: `Grading failed for batch ${batchLabel}: ${detail} (model: ${resolvedModelName}, ref: ${correlationId}).`,
+        errorCode: 'INVALID_JSON',
+        model: resolvedModelName,
+        correlationId,
+        statusCode: 502,
+        retryable: false
+      });
+    }
+  };
+
+  const evaluateQuestionBatch = async (
+    batchQuestions: Question[],
+    batchIndex: number,
+    totalBatches: number,
+    batchLabelOverride?: string
+  ): Promise<Array<{ parsed: any; questionEvaluations: QuestionEvaluation[] }>> => {
+    const batchLabel = batchLabelOverride || `${batchIndex + 1}/${totalBatches}`;
     const batchPrompt = buildQuestionBatchPrompt(batchQuestions, textbookContext, existingOcrText, markingSchemeText, language, batchIndex, totalBatches);
     const firstQuestion = batchQuestions[0]?.questionNo || batchQuestions[0]?.number || 'unknown';
     const lastQuestion = batchQuestions[batchQuestions.length - 1]?.questionNo || batchQuestions[batchQuestions.length - 1]?.number || 'unknown';
-    console.log(`📤 [EVALUATION CALL] Batch ${batchIndex + 1}/${totalBatches} | Questions: ${batchQuestions.length} (${firstQuestion} -> ${lastQuestion}) | Prompt chars: ${batchPrompt.length} | Images: ${evaluationImages?.length || 0}`);
+    console.log(`📤 [EVALUATION CALL] Batch ${batchLabel} | Questions: ${batchQuestions.length} (${firstQuestion} -> ${lastQuestion}) | Prompt chars: ${batchPrompt.length} | Images: ${evaluationImages?.length || 0}`);
+
     if (evaluationModel === 'sarvam') {
       if (!existingOcrText.trim()) {
         throw new Error('Sarvam evaluation requires the OCR transcription from Stage 3.');
       }
       const batchSchema = sarvamEvaluationSchema(batchQuestions.length);
-      console.log(`🇮🇳 [SARVAM PIPELINE] Evaluating batch ${batchIndex + 1}/${totalBatches} (${batchQuestions.length} question(s)) with compact OCR evidence.`);
+      console.log(`🇮🇳 [SARVAM PIPELINE] Evaluating batch ${batchLabel} (${batchQuestions.length} question(s)) with compact OCR evidence.`);
       const response = await callSarvamChatApi(batchPrompt, 2, {
         reasoningEffort: null,
         maxTokens: 4096,
@@ -1356,12 +1482,37 @@ Return ONLY a valid JSON object matching this structure:
         temperature: 0.1,
         seed: 42
       });
-      console.log(`📥 [EVALUATION RESPONSE] Batch ${batchIndex + 1}/${totalBatches} | Provider: Sarvam | Response chars: ${response?.length || 0}`);
-      return response;
+      console.log(`📥 [EVALUATION RESPONSE] Batch ${batchLabel} | Provider: Sarvam | Response chars: ${response?.length || 0}`);
+      if (!response) throw new Error(`No evaluation result returned for batch ${batchLabel}.`);
+      return [parseAndValidateBatchResponse(response, batchQuestions, batchLabel)];
     }
-    const response = await callGemini36Api(batchPrompt, evaluationImages, mimeType, 3, evaluationModel);
-    console.log(`📥 [EVALUATION RESPONSE] Batch ${batchIndex + 1}/${totalBatches} | Provider: Gemini | Response chars: ${response?.length || 0}`);
-    return response;
+
+    try {
+      const response = await callGemini36Api(
+        batchPrompt,
+        evaluationImages,
+        mimeType,
+        3,
+        resolvedModelName,
+        90000,
+        geminiGradingOptions
+      );
+      console.log(`📥 [EVALUATION RESPONSE] Batch ${batchLabel} | Provider: Gemini | jsonMode=true | schema=true | Response chars: ${response?.length || 0}`);
+      if (!response) throw new Error(`No evaluation result returned for batch ${batchLabel}.`);
+      return [parseAndValidateBatchResponse(response, batchQuestions, batchLabel)];
+    } catch (err: any) {
+      // Bounded batch splitting ONLY when Gemini hits MAX_TOKENS truncation
+      if (err instanceof GeminiApiError && err.errorCode === 'TRUNCATED' && batchQuestions.length > 1) {
+        const mid = Math.ceil(batchQuestions.length / 2);
+        console.warn(
+          `⚠️ [EVALUATION SPLIT][${err.correlationId}] Batch ${batchLabel} truncated (${batchQuestions.length} questions); splitting into ${mid} + ${batchQuestions.length - mid}.`
+        );
+        const firstHalf = await evaluateQuestionBatch(batchQuestions.slice(0, mid), batchIndex, totalBatches, `${batchLabel}.1`);
+        const secondHalf = await evaluateQuestionBatch(batchQuestions.slice(mid), batchIndex, totalBatches, `${batchLabel}.2`);
+        return [...firstHalf, ...secondHalf];
+      }
+      throw err;
+    }
   };
 
   const mergedQuestionEvaluations = async (): Promise<VisionEvaluationResult | null> => {
@@ -1387,16 +1538,21 @@ Return ONLY a valid JSON object matching this structure:
           seed: 42
         });
       } else {
-        aiText = await callGemini36Api(evaluationPrompt, evaluationImages, mimeType, 3, evaluationModel);
+        aiText = await callGemini36Api(
+          evaluationPrompt,
+          evaluationImages,
+          mimeType,
+          3,
+          resolvedModelName,
+          90000,
+          geminiGradingOptions
+        );
       }
       if (!aiText) return null;
-      const parsed = cleanAndParseJson(aiText);
-      if (!parsed) return null;
-      const rawEvaluations = validateEvaluationPayload(parsed, assignedQuestions);
-      const questionEvaluations = normalizeQuestionEvaluations(rawEvaluations, assignedQuestions, existingOcrText);
+      const { parsed, questionEvaluations } = parseAndValidateBatchResponse(aiText, assignedQuestions, '1/1');
       const totalMarks = questionEvaluations.reduce((total, evaluation) => total + evaluation.marks, 0);
       const normalizedScore = questionEvaluations.length > 0
-        ? Math.round(questionEvaluations.reduce((total, evaluation) => total + evaluation.earnedMarks, 0))
+        ? Math.min(totalMarks, Math.round(questionEvaluations.reduce((total, evaluation) => total + evaluation.earnedMarks, 0)))
         : (typeof parsed.score === 'number' ? Math.round(Math.min(100, Math.max(0, parsed.score))) : 0);
       console.log(`📊 [EVALUATION PARSED] Score: ${normalizedScore}/${totalMarks}, Questions: ${questionEvaluations.length}, Excelled: [${(Array.isArray(parsed.excelledAreas) ? parsed.excelledAreas : []).join(', ')}], Gaps: [${(Array.isArray(parsed.knowledgeGaps) ? parsed.knowledgeGaps : []).join(', ')}]`);
       return {
@@ -1411,44 +1567,43 @@ Return ONLY a valid JSON object matching this structure:
       };
     }
 
-    const batchResults: any[] = [];
+    const batchResults: Array<{ parsed: any; questionEvaluations: QuestionEvaluation[] }> = [];
     for (let batchIndex = 0; batchIndex < safeQuestionBatches.length; batchIndex++) {
       const batchQuestions = safeQuestionBatches[batchIndex];
-      const batchText = await evaluateQuestionBatch(batchQuestions, batchIndex, safeQuestionBatches.length);
-      if (!batchText) throw new Error(`No evaluation result returned for batch ${batchIndex + 1}.`);
-      const parsed = cleanAndParseJson(batchText);
-      if (!parsed) throw new Error(`Batch ${batchIndex + 1} returned invalid JSON.`);
-      const rawEvaluations = validateEvaluationPayload(parsed, batchQuestions);
-      const questionEvaluations = normalizeQuestionEvaluations(rawEvaluations, batchQuestions, existingOcrText);
-      console.log(`✅ [EVALUATION BATCH VALIDATED] Batch ${batchIndex + 1}/${safeQuestionBatches.length} | Questions: ${questionEvaluations.length} | Earned: ${questionEvaluations.reduce((total, item) => total + item.earnedMarks, 0)}/${questionEvaluations.reduce((total, item) => total + item.marks, 0)}`);
-      batchResults.push({ parsed, questionEvaluations });
+      const subBatchResults = await evaluateQuestionBatch(batchQuestions, batchIndex, safeQuestionBatches.length);
+      for (const entry of subBatchResults) {
+        console.log(`✅ [EVALUATION BATCH VALIDATED] Batch ${batchIndex + 1}/${safeQuestionBatches.length} | Questions: ${entry.questionEvaluations.length} | Earned: ${entry.questionEvaluations.reduce((total, item) => total + item.earnedMarks, 0)}/${entry.questionEvaluations.reduce((total, item) => total + item.marks, 0)}`);
+        batchResults.push(entry);
+      }
     }
 
     const mergedEvaluations = batchResults.flatMap((entry) => entry.questionEvaluations);
     const orderedEvaluationMap = new Map<string, QuestionEvaluation>();
     for (const evaluation of mergedEvaluations) {
       const key = canonicalQuestionKey(evaluation.questionNo ?? evaluation.questionText ?? '');
-      if (key) orderedEvaluationMap.set(key, evaluation);
+      if (key && !orderedEvaluationMap.has(key)) {
+        orderedEvaluationMap.set(key, evaluation);
+      }
     }
     const ordered = assignedQuestions.map((question, index) => {
       const key = getAssignedQuestionKey(question, index);
-      const evaluation = orderedEvaluationMap.get(key) || mergedEvaluations[index] || {
-        questionNo: question.questionNo || `Q${index + 1}`,
-        questionText: question.text,
-        marks: Number.isFinite(Number(question.marks)) && Number(question.marks) > 0 ? Number(question.marks) : 5,
-        earnedMarks: 0,
-        benchmarkKey: question.correctAnswer || question.rubricKey || 'No benchmark key provided.',
-        studentAnswerSnippet: 'No answer detected in the scanned paper.',
-        scorePercent: 0,
-        status: 'Unrelated / No Credit',
-        reasoning: 'No relevant answer was detected for this question.',
-        feedback: 'Review the benchmark key and add the missing concepts.'
-      };
+      const evaluation = orderedEvaluationMap.get(key) || mergedEvaluations[index];
+      if (!evaluation) {
+        const correlationId = crypto.randomBytes(4).toString('hex');
+        throw new GeminiApiError({
+          message: `Grading aggregation failed: missing evaluation for question ${question.questionNo || question.number || index + 1} (ref: ${correlationId}).`,
+          errorCode: 'INVALID_JSON',
+          model: resolvedModelName,
+          correlationId,
+          statusCode: 502,
+          retryable: false
+        });
+      }
       return evaluation;
     });
 
     const totalMarks = ordered.reduce((total, evaluation) => total + (evaluation.marks || 5), 0);
-    const normalizedScore = Math.round(ordered.reduce((total, evaluation) => total + evaluation.earnedMarks, 0));
+    const normalizedScore = Math.min(totalMarks, Math.max(0, Math.round(ordered.reduce((total, evaluation) => total + evaluation.earnedMarks, 0))));
     const excelledAreas = batchResults.flatMap((entry) => Array.isArray(entry.parsed.excelledAreas) ? entry.parsed.excelledAreas : []);
     const knowledgeGaps = batchResults.flatMap((entry) => Array.isArray(entry.parsed.knowledgeGaps) ? entry.parsed.knowledgeGaps : []);
     console.log(`📊 [EVALUATION PARSED] Score: ${normalizedScore}/${totalMarks}, Questions: ${ordered.length}, Excelled: [${excelledAreas.join(', ')}], Gaps: [${knowledgeGaps.join(', ')}]`);
