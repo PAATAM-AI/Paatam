@@ -4,379 +4,566 @@ import { AuthenticatedRequest, optionalAuth } from '../middleware/authMiddleware
 
 const router = Router();
 
-// Overall Analytics Dashboard KPI & Trends
-router.get('/analytics/overview', optionalAuth, async (req: AuthenticatedRequest, res: Response) => {
+/**
+ * Student Analytics data contract (all values come from persisted Supabase rows):
+ *
+ *  - Roster ........... students (+ classes, section, parents), scoped by branch / academic year / class / section.
+ *  - Assessments ...... assignments with status 'dispatched' (drafts are not counted as assigned).
+ *  - Submissions ...... submissions (regular + bulk scanned share this table).
+ *  - Completed ........ status in {pending_review, approved, evaluated, reviewed, completed} (or legacy null status with a
+ *                       score) AND a finite score AND max_score > 0. processing / failed / manual_review are excluded.
+ *  - Effective score .. final_score for teacher-approved rows when present, otherwise score.
+ *  - Percentage ....... min(100, effectiveScore / max_score * 100). No default denominator is ever invented.
+ *  - Averages ......... mean of per-answer-sheet percentages (class, subject, trend) and mean of per-sheet percentages
+ *                       per student (student, cohort). One consistent definition everywhere.
+ *  - Repeat attempts .. for a verified student + assignment only the latest completed attempt counts.
+ *  - Student link ..... only a stored student_id that exists in the students table. Names are never matched here.
+ *  - Unlinked ......... completed sheets with no verified student_id: counted at assessment level only.
+ */
+
+const COMPLETED_STATUSES = new Set(['pending_review', 'approved', 'evaluated', 'reviewed', 'completed']);
+const PAGE_SIZE = 1000;
+
+type Period = 'This Term' | 'This Month' | 'Last 30 Days' | 'This Year' | string;
+
+interface AnalyticsFilters {
+  branchId?: string;
+  startYear?: number;
+  className?: string;
+  sectionName?: string;
+  subject?: string;
+  assessmentId?: string;
+  period: Period;
+}
+
+const lower = (value: unknown) => String(value ?? '').trim().toLowerCase();
+
+function readFilters(req: AuthenticatedRequest): AnalyticsFilters {
+  const pick = (...keys: string[]) => {
+    for (const key of keys) {
+      const raw = req.query[key];
+      const value = Array.isArray(raw) ? raw[0] : raw;
+      if (typeof value === 'string' && value.trim()) return value.trim();
+    }
+    return undefined;
+  };
+  const isAll = (value?: string) => !value || /^all\b/i.test(value);
+
+  const className = pick('class', 'className');
+  const sectionName = pick('section', 'sectionName');
+  const subject = pick('subject');
+  const assessmentId = pick('assessmentId');
+  const startYearRaw = Number(pick('startYear'));
+
+  return {
+    branchId: pick('branchId') || req.branchId,
+    startYear: Number.isFinite(startYearRaw) && startYearRaw > 0 ? startYearRaw : undefined,
+    className: isAll(className) ? undefined : className,
+    sectionName: isAll(sectionName) ? undefined : sectionName,
+    subject: isAll(subject) ? undefined : subject,
+    assessmentId: isAll(assessmentId) ? undefined : assessmentId,
+    period: pick('period') || 'This Term'
+  };
+}
+
+/** Reads every row (Supabase caps a single response at 1000 rows) and surfaces query errors instead of hiding them. */
+async function fetchAll(label: string, build: (from: number, to: number) => any): Promise<any[]> {
+  const rows: any[] = [];
+  for (let from = 0; ; from += PAGE_SIZE) {
+    const { data, error } = await build(from, from + PAGE_SIZE - 1);
+    if (error) throw new Error(`${label}: ${error.message}`);
+    const batch = Array.isArray(data) ? data : [];
+    rows.push(...batch);
+    if (batch.length < PAGE_SIZE) break;
+  }
+  return rows;
+}
+
+function periodWindowStart(period: Period, now = new Date()): number | null {
+  if (period === 'This Month') return Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1);
+  if (period === 'Last 30 Days') return now.getTime() - 30 * 24 * 60 * 60 * 1000;
+  if (period === 'This Year') return Date.UTC(now.getUTCFullYear(), 0, 1);
+  // 'This Term': no term boundaries exist in the database, so no date narrowing is applied.
+  return null;
+}
+
+function parseEvaluation(row: any): any | null {
+  if (!row?.ai_evaluation_json) return null;
+  try {
+    return typeof row.ai_evaluation_json === 'string' ? JSON.parse(row.ai_evaluation_json) : row.ai_evaluation_json;
+  } catch {
+    return null;
+  }
+}
+
+function isCompletedStatus(row: any): boolean {
+  const status = lower(row.status);
+  if (!status) return row.score !== null && row.score !== undefined;
+  return COMPLETED_STATUSES.has(status);
+}
+
+/** Returns the evaluated record's percentage and marks, or null when the row has no valid score/denominator. */
+function scoreOf(row: any): { earned: number; max: number; pct: number } | null {
+  if (!isCompletedStatus(row)) return null;
+  const max = Number(row.max_score);
+  if (!Number.isFinite(max) || max <= 0) return null;
+  const useFinal = lower(row.status) === 'approved' && row.final_score !== null && row.final_score !== undefined && Number.isFinite(Number(row.final_score));
+  const rawEarned = useFinal ? row.final_score : row.score;
+  if (rawEarned === null || rawEarned === undefined || rawEarned === '') return null;
+  const earned = Number(rawEarned);
+  if (!Number.isFinite(earned) || earned < 0) return null;
+  const pct = Math.min(100, (earned / max) * 100);
+  return { earned: Math.min(earned, max), max, pct };
+}
+
+const mean = (values: number[]) => (values.length > 0 ? values.reduce((sum, v) => sum + v, 0) / values.length : null);
+const round = (value: number | null) => (value === null ? null : Math.round(value));
+const timeOf = (value: unknown) => {
+  const t = value ? new Date(String(value)).getTime() : NaN;
+  return Number.isFinite(t) ? t : 0;
+};
+
+async function loadAcademicYears(branchId?: string): Promise<any[]> {
+  try {
+    return await fetchAll('academic_years', (from, to) => {
+      let query = supabase.from('academic_years').select('*').order('start_year', { ascending: false }).range(from, to);
+      if (branchId) query = query.eq('branch_id', branchId);
+      return query;
+    });
+  } catch (err: any) {
+    console.warn('⚠️ [ANALYTICS] academic_years unavailable:', err?.message || err);
+    return [];
+  }
+}
+
+interface ScopeData {
+  classes: any[];
+  scopedClasses: any[];
+  students: any[];
+  allStudentsById: Map<string, any>;
+  assignments: any[];
+  dispatchedAssignments: any[];
+  submissions: any[];
+  completed: any[];
+  performance: any[];
+  superseded: number;
+  invalidScoreCount: number;
+  unlinked: any[];
+  status: { processing: number; failed: number; manualReview: number; completed: number };
+  assignmentById: Map<string, any>;
+}
+
+async function loadScope(filters: AnalyticsFilters): Promise<ScopeData> {
+  const [classRows, studentRows, assignmentRows, submissionRows, academicYears] = await Promise.all([
+    fetchAll('classes', (from, to) => {
+      let query = supabase.from('classes').select('*, sections:section(*)').order('id').range(from, to);
+      if (filters.branchId) query = query.eq('branch_id', filters.branchId);
+      return query;
+    }),
+    fetchAll('students', (from, to) =>
+      supabase
+        .from('students')
+        .select('*, classes(id, name, branch_id), section(id, section_name), parents(name, phone_number)')
+        .order('id')
+        .range(from, to)
+    ),
+    fetchAll('assignments', (from, to) => supabase.from('assignments').select('*').order('id').range(from, to)),
+    fetchAll('submissions', (from, to) =>
+      supabase.from('submissions').select('*').order('submitted_at', { ascending: true }).order('id').range(from, to)
+    ),
+    loadAcademicYears(filters.branchId)
+  ]);
+
+  // Academic year: classes tied to another academic year are excluded; classes without a year stay in scope.
+  const yearIds = new Set(
+    filters.startYear ? academicYears.filter((y) => Number(y.start_year) === filters.startYear).map((y) => y.id) : []
+  );
+  const yearFiltered = classRows.filter((c) => !filters.startYear || !c.academic_year_id || yearIds.has(c.academic_year_id));
+  const scopedClasses = filters.className
+    ? yearFiltered.filter((c) => lower(c.name) === lower(filters.className))
+    : yearFiltered;
+
+  const restrictByClass = Boolean(filters.branchId || filters.startYear || filters.className);
+  const classIdSet = new Set(scopedClasses.map((c) => c.id));
+  const classNameSet = new Set(scopedClasses.map((c) => lower(c.name)));
+
+  let sectionIds: Set<string> | null = null;
+  if (filters.sectionName) {
+    sectionIds = new Set(
+      scopedClasses
+        .flatMap((c) => (Array.isArray(c.sections) ? c.sections : []))
+        .filter((s: any) => lower(s.section_name || s.name) === lower(filters.sectionName))
+        .map((s: any) => s.id)
+    );
+  }
+
+  const allStudentsById = new Map<string, any>(studentRows.map((st) => [st.id, st]));
+  const students = studentRows.filter((st) => {
+    if (restrictByClass && !(st.class_id && classIdSet.has(st.class_id))) return false;
+    if (filters.sectionName && lower(st.section?.section_name) !== lower(filters.sectionName)) return false;
+    return true;
+  });
+  const scopedStudentIds = new Set(students.map((st) => st.id));
+
+  const assignmentInScope = (a: any): boolean => {
+    if (restrictByClass) {
+      const byId = a.class_id && classIdSet.has(a.class_id);
+      const byName = !a.class_id && a.class_name && classNameSet.has(lower(a.class_name));
+      if (!byId && !byName) return false;
+    }
+    if (filters.sectionName && a.section_id && !(sectionIds && sectionIds.has(a.section_id))) return false;
+    if (filters.subject && lower(a.subject) !== lower(filters.subject)) return false;
+    if (filters.assessmentId && a.id !== filters.assessmentId) return false;
+    return true;
+  };
+
+  const windowStart = periodWindowStart(filters.period);
+  const assignments = assignmentRows.filter(assignmentInScope);
+  const dispatchedAssignments = assignments.filter(
+    (a) => lower(a.status || 'dispatched') === 'dispatched' && (windowStart === null || timeOf(a.created_at) >= windowStart)
+  );
+  const assignmentById = new Map<string, any>(assignmentRows.map((a) => [a.id, a]));
+
+  const seenIds = new Set<string>();
+  const submissions = submissionRows.filter((s) => {
+    if (!s?.id || seenIds.has(s.id)) return false;
+    seenIds.add(s.id);
+
+    const assignment = s.assignment_id ? assignmentById.get(s.assignment_id) : undefined;
+    const student = s.student_id ? allStudentsById.get(s.student_id) : undefined;
+
+    if (assignment) {
+      if (!assignmentInScope(assignment)) return false;
+    } else if (restrictByClass || filters.assessmentId || filters.subject) {
+      // Orphan submission: only a verified in-scope student can place it inside a restricted scope.
+      if (filters.assessmentId) return false;
+      if (!student || !scopedStudentIds.has(student.id)) return false;
+      if (filters.subject && lower(s.subject) !== lower(filters.subject)) return false;
+    }
+
+    if ((restrictByClass || filters.sectionName) && student && !scopedStudentIds.has(student.id)) return false;
+    if (windowStart !== null && timeOf(s.submitted_at) < windowStart) return false;
+    return true;
+  });
+
+  const status = { processing: 0, failed: 0, manualReview: 0, completed: 0 };
+  let invalidScoreCount = 0;
+  const completed: any[] = [];
+  for (const s of submissions) {
+    const st = lower(s.status);
+    if (st === 'processing') status.processing++;
+    else if (st === 'failed') status.failed++;
+    else if (st === 'manual_review') status.manualReview++;
+    else if (isCompletedStatus(s)) {
+      if (scoreOf(s)) {
+        completed.push(s);
+        status.completed++;
+      } else {
+        invalidScoreCount++;
+      }
+    }
+  }
+
+  // Latest attempt per verified student + assignment; unlinked sheets are independent evaluations.
+  const latest = new Map<string, any>();
+  const performance: any[] = [];
+  for (const s of completed) {
+    if (s.student_id && scopedStudentIds.has(s.student_id) && s.assignment_id) {
+      const key = `${s.student_id}|${s.assignment_id}`;
+      const existing = latest.get(key);
+      if (!existing || timeOf(s.submitted_at) >= timeOf(existing.submitted_at)) latest.set(key, s);
+    } else {
+      performance.push(s);
+    }
+  }
+  performance.push(...latest.values());
+  const superseded = completed.length - performance.length;
+  const unlinked = performance.filter((s) => !(s.student_id && scopedStudentIds.has(s.student_id)));
+
+  return {
+    classes: classRows,
+    scopedClasses,
+    students,
+    allStudentsById,
+    assignments,
+    dispatchedAssignments,
+    submissions,
+    completed,
+    performance,
+    superseded,
+    invalidScoreCount,
+    unlinked,
+    status,
+    assignmentById
+  };
+}
+
+function sanitizedFailure(res: Response, label: string, err: any) {
+  console.error(`❌ [ANALYTICS] ${label}:`, err?.message || err);
+  res.status(500).json({
+    success: false,
+    errorCode: 'ANALYTICS_QUERY_FAILED',
+    message: 'Student analytics could not be loaded from the database. Please retry; if this continues, contact support.'
+  });
+}
+
+const subjectOf = (row: any, assignmentById: Map<string, any>) =>
+  String(assignmentById.get(row.assignment_id)?.subject || row.subject || 'General');
+
+// -------------------------------------------------------------
+// Filter options (authorized classes / sections / subjects / assessments / academic years)
+// -------------------------------------------------------------
+router.get('/analytics/filters', optionalAuth, async (req: AuthenticatedRequest, res: Response) => {
   try {
     const branchId = (req.query.branchId as string) || req.branchId;
-    const filterClass = (req.query.class as string) || (req.query.className as string);
-    const filterSection = (req.query.section as string) || (req.query.sectionName as string);
-    const filterYear = req.query.year as string;
+    const [academicYears, classRows, assignmentRows] = await Promise.all([
+      loadAcademicYears(branchId),
+      fetchAll('classes', (from, to) => {
+        let query = supabase.from('classes').select('*, sections:section(*)').order('id').range(from, to);
+        if (branchId) query = query.eq('branch_id', branchId);
+        return query;
+      }),
+      fetchAll('assignments', (from, to) => supabase.from('assignments').select('*').order('id').range(from, to))
+    ]);
 
-    // Fetch submissions, students, classes, assignments
-    let subQuery = supabase.from('submissions').select('*').order('submitted_at', { ascending: true });
-    let stQuery = supabase.from('students').select('*, classes(id, name, branch_id), section(id, section_name)');
-    let clQuery = supabase.from('classes').select('*');
-    let asQuery = supabase.from('assignments').select('*');
-
-    if (branchId) {
-      clQuery = clQuery.eq('branch_id', branchId);
-    }
-
-    const [
-      { data: rawSubmissions },
-      { data: rawStudents },
-      { data: rawClasses },
-      { data: rawAssignments }
-    ] = await Promise.all([subQuery, stQuery, clQuery, asQuery]);
-
-    let classes = rawClasses || [];
-    let students = rawStudents || [];
-    let assignments = rawAssignments || [];
-    let submissions = rawSubmissions || [];
-
-    // Filter by branch if present
-    if (branchId) {
-      const branchClassIds = new Set(classes.map(c => c.id));
-      students = students.filter(st => !st.class_id || branchClassIds.has(st.class_id));
-      const studentIds = new Set(students.map(st => st.id));
-      submissions = submissions.filter(sub => !sub.student_id || studentIds.has(sub.student_id));
-    }
-
-    // Filter by class name if specified and not 'All Classes'
-    if (filterClass && filterClass !== 'All Classes') {
-      const targetClassLower = filterClass.trim().toLowerCase();
-      const matchingClassIds = new Set(
-        classes
-          .filter(c => c.name && c.name.toLowerCase() === targetClassLower)
-          .map(c => c.id)
-      );
-
-      students = students.filter(st => {
-        const stClassName = st.classes?.name || '';
-        return matchingClassIds.has(st.class_id) || stClassName.toLowerCase() === targetClassLower;
-      });
-
-      const studentIds = new Set(students.map(st => st.id));
-      submissions = submissions.filter(sub => {
-        if (sub.student_id && studentIds.has(sub.student_id)) return true;
-        if (sub.class_name && sub.class_name.toLowerCase() === targetClassLower) return true;
-        return false;
+    const yearMap = new Map<number, { startYear: number; endYear: number; isActive: boolean }>();
+    for (const y of academicYears) {
+      const startYear = Number(y.start_year);
+      if (!Number.isFinite(startYear)) continue;
+      const current = yearMap.get(startYear);
+      yearMap.set(startYear, {
+        startYear,
+        endYear: Number(y.end_year) || startYear + 1,
+        isActive: Boolean(y.is_active) || Boolean(current?.isActive)
       });
     }
+    const years = [...yearMap.values()].sort((a, b) => b.startYear - a.startYear);
+    const active = years.find((y) => y.isActive) || years[0] || null;
 
-    // Filter by section name if specified and not 'All Sections'
-    if (filterSection && filterSection !== 'All Sections') {
-      const targetSectionLower = filterSection.trim().toLowerCase();
-      students = students.filter(st => {
-        const secName = st.section?.section_name || '';
-        return secName.toLowerCase() === targetSectionLower;
-      });
-      const studentIds = new Set(students.map(st => st.id));
-      submissions = submissions.filter(sub => sub.student_id && studentIds.has(sub.student_id));
+    const classNames = new Set(classRows.map((c) => lower(c.name)));
+    const classClassIds = new Set(classRows.map((c) => c.id));
+    const sectionsByClass: Record<string, string[]> = {};
+    for (const c of classRows) {
+      const names = (Array.isArray(c.sections) ? c.sections : [])
+        .map((s: any) => String(s.section_name || s.name || '').trim())
+        .filter(Boolean);
+      const key = String(c.name || '').trim();
+      sectionsByClass[key] = Array.from(new Set([...(sectionsByClass[key] || []), ...names])).sort();
     }
 
-    const totalSubmissions = submissions.length;
-    const totalStudents = students.length;
-    const totalClasses = classes.length;
-    const totalAssignments = assignments.length;
+    const inBranch = (a: any) =>
+      !branchId || (a.class_id && classClassIds.has(a.class_id)) || (!a.class_id && a.class_name && classNames.has(lower(a.class_name)));
+    const dispatched = assignmentRows.filter((a) => inBranch(a) && lower(a.status || 'dispatched') === 'dispatched');
 
-    // Calculate score metrics
-    const validScores = submissions.filter(s => s.score !== null && !isNaN(Number(s.score)));
-    const avgScore = validScores.length > 0
-      ? Math.round(
-          validScores.reduce((acc, curr) => {
-            const max = Number(curr.max_score) || 40;
-            const pct = max > 0 ? (Number(curr.score) / max) * 100 : 0;
-            return acc + pct;
-          }, 0) / validScores.length
-        )
-      : 0;
-
-    // Real AI accuracy calculation derived from submissions & AI evaluations
-    let totalConfidence = 0;
-    let confidenceCount = 0;
-    submissions.forEach(s => {
-      if (s.ai_evaluation_json) {
-        try {
-          const parsed = typeof s.ai_evaluation_json === 'string' ? JSON.parse(s.ai_evaluation_json) : s.ai_evaluation_json;
-          if (parsed.metrics?.accuracy) {
-            totalConfidence += Number(parsed.metrics.accuracy) * 100;
-            confidenceCount++;
-          }
-        } catch (e) {}
-      }
+    res.json({
+      success: true,
+      academicYears: years.map((y) => ({ startYear: y.startYear, endYear: y.endYear, label: `${y.startYear}–${y.endYear}`, isActive: y.isActive })),
+      activeStartYear: active ? active.startYear : null,
+      classes: Object.keys(sectionsByClass).sort().map((name) => ({ name, sections: sectionsByClass[name] })),
+      subjects: Array.from(new Set(dispatched.map((a) => String(a.subject || '').trim()).filter(Boolean))).sort(),
+      assessments: dispatched.map((a) => ({
+        id: a.id,
+        title: a.title || 'Assessment',
+        subject: a.subject || '',
+        className: a.class_name || ''
+      }))
     });
+  } catch (err: any) {
+    sanitizedFailure(res, 'filters', err);
+  }
+});
 
-    const aiAccuracy = confidenceCount > 0
-      ? Math.round((totalConfidence / confidenceCount) * 10) / 10
-      : (validScores.length > 0
-          ? Math.round(
-              (submissions.filter(s => s.status !== 'failed').length / Math.max(totalSubmissions, 1)) * 1000
-            ) / 10
-          : 0);
+// -------------------------------------------------------------
+// Overview KPIs, trend, subject breakdown and cohorts
+// -------------------------------------------------------------
+router.get('/analytics/overview', optionalAuth, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const filters = readFilters(req);
+    const scope = await loadScope(filters);
+    const { performance, assignmentById, students } = scope;
 
-    // Grade Distribution (A: >=80%, B: 60-79%, C: 40-59%, D: <40%)
+    const scored = performance.map((row) => ({ row, score: scoreOf(row)! }));
+    const avgScore = round(mean(scored.map((entry) => entry.score.pct)));
+
     const gradeDistribution = { A: 0, B: 0, C: 0, D: 0 };
-    validScores.forEach(s => {
-      const max = Number(s.max_score) || 40;
-      const pct = max > 0 ? (Number(s.score) / max) * 100 : 0;
-      if (pct >= 80) gradeDistribution.A++;
-      else if (pct >= 60) gradeDistribution.B++;
-      else if (pct >= 40) gradeDistribution.C++;
+    scored.forEach(({ score }) => {
+      if (score.pct >= 80) gradeDistribution.A++;
+      else if (score.pct >= 60) gradeDistribution.B++;
+      else if (score.pct >= 40) gradeDistribution.C++;
       else gradeDistribution.D++;
     });
 
-    // Subject Breakdown
-    const subjectStats: Record<string, { count: number; totalScore: number; maxScore: number }> = {};
-    submissions.forEach(s => {
-      const subj = s.subject || 'General';
-      if (!subjectStats[subj]) subjectStats[subj] = { count: 0, totalScore: 0, maxScore: 0 };
-      if (s.score !== null) {
-        subjectStats[subj].count++;
-        subjectStats[subj].totalScore += Number(s.score);
-        subjectStats[subj].maxScore += Number(s.max_score || 40);
+    const bySubject = new Map<string, number[]>();
+    scored.forEach(({ row, score }) => {
+      const subject = subjectOf(row, assignmentById);
+      bySubject.set(subject, [...(bySubject.get(subject) || []), score.pct]);
+    });
+    const subjectPerformance = [...bySubject.entries()]
+      .map(([subject, pcts]) => ({ subject, papersEvaluated: pcts.length, avgPercentage: round(mean(pcts)) as number }))
+      .sort((a, b) => a.subject.localeCompare(b.subject));
+
+    const byAssessment = new Map<string, { label: string; pcts: number[]; last: number }>();
+    scored.forEach(({ row, score }) => {
+      const key = row.assignment_id || row.id;
+      const assignment = assignmentById.get(row.assignment_id);
+      const label = String(assignment?.title || `${subjectOf(row, assignmentById)} assessment`);
+      const time = timeOf(row.submitted_at);
+      const entry = byAssessment.get(key) || { label, pcts: [], last: 0 };
+      entry.pcts.push(score.pct);
+      entry.last = Math.max(entry.last, time);
+      byAssessment.set(key, entry);
+    });
+    const trend = [...byAssessment.values()]
+      .filter((entry) => entry.last > 0)
+      .sort((a, b) => a.last - b.last)
+      .slice(-8)
+      .map((entry) => ({
+        label: entry.label,
+        score: round(mean(entry.pcts)) as number,
+        date: new Date(entry.last).toISOString(),
+        papers: entry.pcts.length
+      }));
+
+    // Cohorts use verified roster students only (unlinked sheets never enter individual performance).
+    const perStudent = new Map<string, number[]>();
+    const rosterIds = new Set(students.map((st) => st.id));
+    scored.forEach(({ row, score }) => {
+      if (row.student_id && rosterIds.has(row.student_id)) {
+        perStudent.set(row.student_id, [...(perStudent.get(row.student_id) || []), score.pct]);
       }
     });
-
-    const subjectPerformance = Object.entries(subjectStats).map(([subject, stats]) => ({
-      subject,
-      papersEvaluated: stats.count,
-      avgPercentage: stats.maxScore > 0 ? Math.round((stats.totalScore / stats.maxScore) * 100) : 0
-    }));
-
-    // Real chronological Trend points from evaluated submissions
-    // Group submissions chronologically by assignment or date
-    const assignmentMap = new Map<string, string>();
-    assignments.forEach(a => {
-      if (a.id) assignmentMap.set(a.id, a.title || 'Assessment');
-    });
-
-    const groupedByAssessment = new Map<string, { label: string; scores: number[]; orderTime: number }>();
-    validScores.forEach(s => {
-      const assignId = s.assignment_id || s.id;
-      const label = assignmentMap.get(s.assignment_id) || s.subject ? `${s.subject || 'General'} Test` : 'Assessment';
-      const max = Number(s.max_score) || 40;
-      const pct = max > 0 ? (Number(s.score) / max) * 100 : 0;
-      const time = s.submitted_at ? new Date(s.submitted_at).getTime() : 0;
-
-      if (!groupedByAssessment.has(assignId)) {
-        groupedByAssessment.set(assignId, { label, scores: [pct], orderTime: time });
-      } else {
-        const existing = groupedByAssessment.get(assignId)!;
-        existing.scores.push(pct);
-        if (time > existing.orderTime) existing.orderTime = time;
-      }
-    });
-
-    const sortedAssessmentGroups = Array.from(groupedByAssessment.values())
-      .sort((a, b) => a.orderTime - b.orderTime)
-      .slice(-6);
-
-    const trend = sortedAssessmentGroups.map(g => ({
-      label: g.label,
-      score: Math.round(g.scores.reduce((sum, v) => sum + v, 0) / Math.max(g.scores.length, 1))
-    }));
-
-    // Real Cohort Clustering from student score distributions
-    const studentAverages: number[] = [];
-    students.forEach(st => {
-      const stSubs = validScores.filter(sub =>
-        (sub.student_id && sub.student_id === st.id) ||
-        (!sub.student_id && sub.student_name && sub.student_name.toLowerCase().trim() === st.name.toLowerCase().trim())
-      );
-      if (stSubs.length > 0) {
-        let totalPct = 0;
-        stSubs.forEach(sub => {
-          const max = Number(sub.max_score) || 40;
-          totalPct += max > 0 ? (Number(sub.score) / max) * 100 : 0;
-        });
-        studentAverages.push(Math.round(totalPct / stSubs.length));
-      }
-    });
-
-    const totalGradedStudents = studentAverages.length;
-    const highPerf = studentAverages.filter(s => s >= 80);
-    const steady = studentAverages.filter(s => s >= 60 && s < 80);
-    const attention = studentAverages.filter(s => s >= 40 && s < 60);
-    const atRisk = studentAverages.filter(s => s < 40);
-
-    const calcAvg = (arr: number[]) => (arr.length > 0 ? Math.round(arr.reduce((a, b) => a + b, 0) / arr.length) : 0);
-    const calcPct = (count: number) => (totalGradedStudents > 0 ? Math.round((count / totalGradedStudents) * 100) : 0);
-
+    const studentAverages = [...perStudent.values()].map((pcts) => Math.round(mean(pcts) as number));
+    const evaluatedStudents = studentAverages.length;
+    const bands = {
+      high: studentAverages.filter((v) => v >= 80),
+      steady: studentAverages.filter((v) => v >= 60 && v < 80),
+      attention: studentAverages.filter((v) => v >= 40 && v < 60),
+      risk: studentAverages.filter((v) => v < 40)
+    };
+    const share = (n: number) => (evaluatedStudents > 0 ? Math.round((n / evaluatedStudents) * 100) : 0);
+    const avgOf = (arr: number[]) => (arr.length > 0 ? Math.round(arr.reduce((a, b) => a + b, 0) / arr.length) : 0);
     const cohorts = [
-      {
-        title: 'High Performers',
-        students: highPerf.length,
-        percentage: calcPct(highPerf.length),
-        average: calcAvg(highPerf),
-        description: 'Consistently scoring above 80%',
-        color: 'purple'
-      },
-      {
-        title: 'Steady Learners',
-        students: steady.length,
-        percentage: calcPct(steady.length),
-        average: calcAvg(steady),
-        description: 'Performing within expected 60–79% range',
-        color: 'green'
-      },
-      {
-        title: 'Needs Attention',
-        students: attention.length,
-        percentage: calcPct(attention.length),
-        average: calcAvg(attention),
-        description: 'Scoring between 40–59%, benefit from review',
-        color: 'orange'
-      },
-      {
-        title: 'At Risk',
-        students: atRisk.length,
-        percentage: calcPct(atRisk.length),
-        average: calcAvg(atRisk),
-        description: 'Scoring below 40%, requires targeted intervention',
-        color: 'red'
-      }
+      { title: 'High Performers', students: bands.high.length, percentage: share(bands.high.length), average: avgOf(bands.high), description: 'Consistently scoring above 80%', color: 'purple' },
+      { title: 'Steady Learners', students: bands.steady.length, percentage: share(bands.steady.length), average: avgOf(bands.steady), description: 'Performing within expected 60–79% range', color: 'green' },
+      { title: 'Needs Attention', students: bands.attention.length, percentage: share(bands.attention.length), average: avgOf(bands.attention), description: 'Scoring between 40–59%, benefit from review', color: 'orange' },
+      { title: 'At Risk', students: bands.risk.length, percentage: share(bands.risk.length), average: avgOf(bands.risk), description: 'Scoring below 40%, requires targeted intervention', color: 'red' }
     ];
+
+    const received = scope.submissions.length;
+    const resolved = received - scope.status.processing;
 
     res.json({
       success: true,
       stats: {
-        totalStudents,
-        totalClasses,
-        totalAssignments,
-        totalSubmissions,
+        totalStudents: students.length,
+        evaluatedStudents,
+        evaluatedSheets: performance.length,
+        unlinkedEvaluations: scope.unlinked.length,
+        totalClasses: scope.scopedClasses.length,
+        totalAssignments: scope.dispatchedAssignments.length,
+        totalSubmissions: received,
+        pendingEvaluations: scope.status.processing,
+        failedEvaluations: scope.status.failed,
+        manualReviewEvaluations: scope.status.manualReview,
+        supersededAttempts: scope.superseded,
+        excludedInvalidScores: scope.invalidScoreCount,
         avgScore,
-        aiAccuracy,
+        // Share of resolved (non-processing) submissions that produced a usable score. Not a grading-accuracy measure.
+        evaluationCompletionRate: resolved > 0 ? Math.round((scope.status.completed / resolved) * 1000) / 10 : null,
         gradeDistribution,
         subjectPerformance,
         trend,
         cohorts
+      },
+      scope: {
+        branchId: filters.branchId || null,
+        classCount: scope.scopedClasses.length,
+        period: filters.period,
+        termBoundariesConfigured: false,
+        periodNote:
+          filters.period === 'This Term'
+            ? 'Term boundaries are not configured, so this covers the full academic year with no date narrowing.'
+            : null,
+        generatedAt: new Date().toISOString()
       }
     });
   } catch (err: any) {
-    res.status(500).json({ success: false, message: err?.message || 'Error fetching analytics overview' });
+    sanitizedFailure(res, 'overview', err);
   }
 });
 
-// Student-Specific Analytics Drilldown
+// -------------------------------------------------------------
+// Student-level drilldown (verified student_id links only)
+// -------------------------------------------------------------
 router.get('/analytics/students', optionalAuth, async (req: AuthenticatedRequest, res: Response) => {
   try {
-    const branchId = (req.query.branchId as string) || req.branchId;
-    const filterClass = (req.query.class as string) || (req.query.className as string);
-    const filterSection = (req.query.section as string) || (req.query.sectionName as string);
+    const filters = readFilters(req);
+    const scope = await loadScope(filters);
 
-    let stQuery = supabase
-      .from('students')
-      .select('*, classes(id, name, branch_id), section(id, section_name), parents(name, phone_number)')
-      .order('name');
-
-    const { data: rawStudents, error: stErr } = await stQuery;
-    if (stErr) throw stErr;
-
-    const { data: rawSubmissions } = await supabase
-      .from('submissions')
-      .select('*')
-      .order('submitted_at', { ascending: false });
-
-    let students = rawStudents || [];
-    let submissions = rawSubmissions || [];
-
-    // Filter by branch
-    if (branchId) {
-      students = students.filter(st => !st.classes?.branch_id || st.classes.branch_id === branchId);
+    const byStudent = new Map<string, any[]>();
+    for (const row of scope.performance) {
+      if (!row.student_id) continue;
+      byStudent.set(row.student_id, [...(byStudent.get(row.student_id) || []), row]);
     }
 
-    // Filter by class name
-    if (filterClass && filterClass !== 'All Classes') {
-      const targetClassLower = filterClass.trim().toLowerCase();
-      students = students.filter(st => {
-        const clsName = st.classes?.name || '';
-        return clsName.toLowerCase() === targetClassLower;
-      });
-    }
-
-    // Filter by section name
-    if (filterSection && filterSection !== 'All Sections') {
-      const targetSectionLower = filterSection.trim().toLowerCase();
-      students = students.filter(st => {
-        const secName = st.section?.section_name || '';
-        return secName.toLowerCase() === targetSectionLower;
-      });
-    }
-
-    // Aggregate submissions by student_id or student_name
-    const studentAnalytics = students.map(student => {
-      const studentSubs = submissions.filter(sub => 
-        (sub.student_id && sub.student_id === student.id) ||
-        (!sub.student_id && sub.student_name && sub.student_name.toLowerCase().trim() === student.name.toLowerCase().trim())
-      );
-
-      const gradedSubs = studentSubs.filter(s => s.score !== null);
-      let totalScore = 0;
-      let totalMaxScore = 0;
+    const studentAnalytics = scope.students.map((student) => {
+      const rows = (byStudent.get(student.id) || []).sort((a, b) => timeOf(b.submitted_at) - timeOf(a.submitted_at));
+      const pcts = rows.map((row) => scoreOf(row)!.pct);
+      const avg = mean(pcts);
+      const avgPercentage = avg === null ? 0 : Math.round(avg);
       const knowledgeGaps: string[] = [];
       const excelledAreas: string[] = [];
 
-      gradedSubs.forEach(s => {
-        totalScore += Number(s.score || 0);
-        totalMaxScore += Number(s.max_score || 40);
-
-        if (s.ai_evaluation_json) {
-          try {
-            const evalJson = typeof s.ai_evaluation_json === 'string' ? JSON.parse(s.ai_evaluation_json) : s.ai_evaluation_json;
-            if (Array.isArray(evalJson.knowledgeGaps)) knowledgeGaps.push(...evalJson.knowledgeGaps);
-            if (Array.isArray(evalJson.excelledAreas)) excelledAreas.push(...evalJson.excelledAreas);
-          } catch (e) {}
-        }
+      const recentSubmissions = rows.map((row) => {
+        const evaluation = parseEvaluation(row);
+        if (Array.isArray(evaluation?.knowledgeGaps)) knowledgeGaps.push(...evaluation.knowledgeGaps.filter((v: unknown) => typeof v === 'string'));
+        if (Array.isArray(evaluation?.excelledAreas)) excelledAreas.push(...evaluation.excelledAreas.filter((v: unknown) => typeof v === 'string'));
+        const score = scoreOf(row)!;
+        return {
+          id: row.id,
+          assignmentId: row.assignment_id || '',
+          assessmentTitle: scope.assignmentById.get(row.assignment_id)?.title || '',
+          subject: subjectOf(row, scope.assignmentById),
+          topic: row.topic || row.topic_name || null,
+          score: score.earned,
+          maxScore: score.max,
+          submittedAt: row.submitted_at || '',
+          status: row.status || 'evaluated',
+          samplePaperUrl: row.sample_paper_url || '',
+          feedback: row.final_feedback || row.feedback || evaluation?.feedback || '',
+          socraticHint: row.final_hint || row.socratic_hint || evaluation?.socraticHint || '',
+          aiEvaluation: evaluation
+        };
       });
-
-      const avgPercentage = totalMaxScore > 0 ? Math.round((totalScore / totalMaxScore) * 100) : 0;
 
       return {
         id: student.id,
         name: student.name,
         rollNumber: student.roll_number || 'N/A',
         admissionNo: student.admission_no || 'N/A',
-        className: student.classes?.name || 'Class 10',
-        sectionName: student.section?.section_name || 'A',
+        className: student.classes?.name || '',
+        sectionName: student.section?.section_name || '',
         parentName: student.parents?.name || 'N/A',
         parentPhone: student.parents?.phone_number || 'N/A',
-        testsTaken: studentSubs.length,
+        testsTaken: rows.length,
         avgPercentage,
-        status: avgPercentage >= 70 ? 'Excelling' : avgPercentage >= 45 ? 'Average' : studentSubs.length === 0 ? 'No Tests' : 'Needs Support',
+        status: rows.length === 0 ? 'No Tests' : avgPercentage >= 70 ? 'Excelling' : avgPercentage >= 45 ? 'Average' : 'Needs Support',
         knowledgeGaps: Array.from(new Set(knowledgeGaps)).slice(0, 5),
         excelledAreas: Array.from(new Set(excelledAreas)).slice(0, 5),
-        recentSubmissions: studentSubs.map(s => {
-          let parsedAiEval: any = null;
-          if (s.ai_evaluation_json) {
-            try {
-              parsedAiEval = typeof s.ai_evaluation_json === 'string'
-                ? JSON.parse(s.ai_evaluation_json)
-                : s.ai_evaluation_json;
-            } catch (e) {}
-          }
-
-          return {
-            id: s.id,
-            assignmentId: s.assignment_id || '',
-            subject: s.subject || 'General',
-            topic: s.topic || s.topic_name || null,
-            score: Number(s.score ?? 0),
-            maxScore: Number(s.max_score || 40),
-            submittedAt: s.submitted_at || '',
-            status: s.status || 'evaluated',
-            samplePaperUrl: s.sample_paper_url || '',
-            feedback: s.feedback || parsedAiEval?.feedback || '',
-            socraticHint: s.socratic_hint || parsedAiEval?.socraticHint || '',
-            aiEvaluation: parsedAiEval
-          };
-        })
+        recentSubmissions
       };
     });
 
-    res.json({ success: true, students: studentAnalytics });
+    res.json({
+      success: true,
+      students: studentAnalytics,
+      meta: {
+        unlinkedEvaluations: scope.unlinked.length,
+        generatedAt: new Date().toISOString()
+      }
+    });
   } catch (err: any) {
-    res.status(500).json({ success: false, message: err?.message || 'Error fetching student analytics' });
+    sanitizedFailure(res, 'students', err);
   }
 });
 
