@@ -558,6 +558,59 @@ function aggregateStudentsFromRecords(records: EvaluatedRecord[]) {
     .sort((a, b) => b.avgPercentage - a.avgPercentage || a.name.localeCompare(b.name));
 }
 
+const DEMO_STUDENT_PERSONAS: Record<
+  string,
+  { id: string; name: string; email: string; className: string; sectionName: string }
+> = {
+  'student-204': {
+    id: 'student-204',
+    name: 'Nikhil Sharma',
+    email: 'student.demo@paatam.in',
+    className: 'Class 10',
+    sectionName: 'A'
+  }
+};
+
+function isStudentRequest(req: AuthenticatedRequest): boolean {
+  const jwtRole = String(req.user?.role || '').toUpperCase();
+  if (jwtRole === 'STUDENT') return true;
+  const demoRole = String(req.headers['x-demo-role'] || '').toUpperCase();
+  return demoRole === 'STUDENT';
+}
+
+function resolveStudentIdentity(req: AuthenticatedRequest): {
+  id: string;
+  name: string;
+  className: string;
+  sectionName: string;
+} | null {
+  // 1. Trusted Supabase JWT identity when authenticated
+  if (req.user) {
+    const meta = req.user.raw?.user_metadata || {};
+    const id = String(meta.student_id || req.user.id || '').trim();
+    const name = String(meta.full_name || meta.name || '').trim();
+    if (!id && !name) return null;
+    return {
+      id: id || req.user.id,
+      name: name || req.user.email || 'Student',
+      className: String(meta.class_name || meta.className || '').trim(),
+      sectionName: String(meta.section_name || meta.sectionName || '').trim()
+    };
+  }
+
+  // 2. Explicit server-allowlisted demo student persona (arbitrary student IDs are rejected)
+  const demoPersonaId = String(req.headers['x-demo-persona'] || '').trim();
+  const persona = DEMO_STUDENT_PERSONAS[demoPersonaId];
+  if (!persona) return null;
+
+  return {
+    id: persona.id,
+    name: persona.name,
+    className: persona.className,
+    sectionName: persona.sectionName
+  };
+}
+
 function sendSanitizedError(res: Response, label: string, err: any) {
   console.error(`❌ [ANALYTICS] ${label}:`, err?.message || err);
   res.status(500).json({
@@ -567,10 +620,108 @@ function sendSanitizedError(res: Response, label: string, err: any) {
 }
 
 // -------------------------------------------------------------
+// Student-Only Individual Performance (logged-in student only)
+// -------------------------------------------------------------
+router.get('/analytics/me', optionalAuth, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const identity = resolveStudentIdentity(req);
+    if (!identity) {
+      return res.status(401).json({
+        success: false,
+        message: 'Student identity could not be verified.'
+      });
+    }
+
+    const filters = readFilters(req);
+    const { records } = await loadEvaluatedAnalytics({
+      branchId: filters.branchId,
+      period: 'This Term'
+    });
+
+    const targetId = lower(identity.id);
+    const targetName = lower(identity.name);
+
+    const ownRecords = records.filter((rec) => {
+      if (rec.submission.student_id && lower(rec.submission.student_id) === targetId) return true;
+      if (targetName && rec.studentName && lower(rec.studentName) === targetName) return true;
+      return false;
+    });
+
+    if (ownRecords.length === 0) {
+      return res.json({
+        success: true,
+        student: {
+          id: identity.id,
+          name: identity.name,
+          rollNumber: '—',
+          admissionNo: '—',
+          className: identity.className || '—',
+          sectionName: identity.sectionName || '—',
+          parentName: '—',
+          parentPhone: '—',
+          testsTaken: 0,
+          avgPercentage: 0,
+          status: 'No Tests',
+          knowledgeGaps: [],
+          excelledAreas: [],
+          recentSubmissions: []
+        }
+      });
+    }
+
+    const aggregated = aggregateStudentsFromRecords(ownRecords);
+    // Merge across classes only if the same verified student identity has multiple records
+    const sorted = [...ownRecords].sort((a, b) => b.submittedTime - a.submittedTime);
+    const latestRec = sorted[0];
+    const latestByAssignment = new Map<string, EvaluatedRecord>();
+    for (const rec of sorted) {
+      if (!latestByAssignment.has(rec.assessmentId)) {
+        latestByAssignment.set(rec.assessmentId, rec);
+      }
+    }
+    const uniqueEvaluations = [...latestByAssignment.values()];
+    const avgPercentage = Math.round(
+      uniqueEvaluations.reduce((sum, r) => sum + r.score.pct, 0) / uniqueEvaluations.length
+    );
+
+    const student = aggregated.length === 1
+      ? aggregated[0]
+      : {
+          id: identity.id,
+          name: identity.name,
+          rollNumber: latestRec.rollNumber,
+          admissionNo: latestRec.admissionNo,
+          className: latestRec.className || identity.className || '—',
+          sectionName: latestRec.sectionName || identity.sectionName || '—',
+          parentName: latestRec.parentName,
+          parentPhone: latestRec.parentPhone,
+          testsTaken: uniqueEvaluations.length,
+          avgPercentage,
+          status: avgPercentage >= 70 ? 'Excelling' : avgPercentage >= 45 ? 'Average' : 'Needs Support',
+          knowledgeGaps: Array.from(new Set(aggregated.flatMap((a) => a.knowledgeGaps))).slice(0, 5),
+          excelledAreas: Array.from(new Set(aggregated.flatMap((a) => a.excelledAreas))).slice(0, 5),
+          recentSubmissions: aggregated
+            .flatMap((a) => a.recentSubmissions)
+            .sort((a, b) => timeOf(b.submittedAt) - timeOf(a.submittedAt))
+        };
+
+    res.json({ success: true, student });
+  } catch (err: any) {
+    sendSanitizedError(res, 'me', err);
+  }
+});
+
+// -------------------------------------------------------------
 // Overall Analytics Dashboard KPIs, Trends, Subjects & Cohorts
 // -------------------------------------------------------------
 router.get('/analytics/overview', optionalAuth, async (req: AuthenticatedRequest, res: Response) => {
   try {
+    if (isStudentRequest(req)) {
+      return res.status(403).json({
+        success: false,
+        message: 'Student accounts can only access their own individual performance.'
+      });
+    }
     const filters = readFilters(req);
     const { records, filterOptions } = await loadEvaluatedAnalytics(filters);
 
@@ -702,6 +853,12 @@ router.get('/analytics/overview', optionalAuth, async (req: AuthenticatedRequest
 // -------------------------------------------------------------
 router.get('/analytics/students', optionalAuth, async (req: AuthenticatedRequest, res: Response) => {
   try {
+    if (isStudentRequest(req)) {
+      return res.status(403).json({
+        success: false,
+        message: 'Student accounts can only access their own individual performance.'
+      });
+    }
     const filters = readFilters(req);
     const { records } = await loadEvaluatedAnalytics(filters);
     const students = aggregateStudentsFromRecords(records);

@@ -53,6 +53,7 @@ type RemedialPlan = {
 type Props = {
   subject?: string;
   isClassTeacher?: boolean;
+  isStudent?: boolean;
   student?: {
     id?: string;
     name?: string;
@@ -106,6 +107,7 @@ export default function StudentPerformanceDetails({
   student,
   subject = 'All Subjects',
   isClassTeacher = false,
+  isStudent = false,
   onNavigateToAnalytics,
   onNavigateToSubjectAnalytics,
 }: Props) {
@@ -304,7 +306,9 @@ export default function StudentPerformanceDetails({
   }, [normalizedAssessments]);
 
   const overallAverage =
-    student?.avgPercentage != null ? Math.round(student.avgPercentage) : null;
+    assessments.length > 0 && student?.avgPercentage != null
+      ? Math.round(student.avgPercentage)
+      : null;
 
   const displayAverage = subjectSpecific ? subjectAverage : overallAverage;
 
@@ -447,31 +451,33 @@ export default function StudentPerformanceDetails({
   return (
     <div className="spd-main-container">
       <div className="spd-header-section">
-        <nav className="spd-breadcrumb" aria-label="Breadcrumb">
-          <button
-            type="button"
-            className="spd-breadcrumb-link"
-            onClick={onNavigateToAnalytics}
-          >
-            Student Analytics
-          </button>
+        {!isStudent && (
+          <nav className="spd-breadcrumb" aria-label="Breadcrumb">
+            <button
+              type="button"
+              className="spd-breadcrumb-link"
+              onClick={onNavigateToAnalytics}
+            >
+              Student Analytics
+            </button>
 
-          <ChevronRight size={14} />
+            <ChevronRight size={14} />
 
-          <button
-            type="button"
-            className="spd-breadcrumb-link"
-            onClick={onNavigateToSubjectAnalytics}
-          >
-            Subject-wise Analytics
-          </button>
+            <button
+              type="button"
+              className="spd-breadcrumb-link"
+              onClick={onNavigateToSubjectAnalytics}
+            >
+              Subject-wise Analytics
+            </button>
 
-          <ChevronRight size={14} />
+            <ChevronRight size={14} />
 
-          <span className="spd-current" aria-current="page">
-            Individual Student Performance
-          </span>
-        </nav>
+            <span className="spd-current" aria-current="page">
+              Individual Student Performance
+            </span>
+          </nav>
+        )}
 
         <div className="spd-title-row">
           <div>
@@ -483,16 +489,18 @@ export default function StudentPerformanceDetails({
             </p>
           </div>
 
-          <div className="spd-actions-row">
-            <button
-              type="button"
-              className="spd-btn-primary"
-              onClick={() => window.print()}
-            >
-              <Sparkles size={15} />
-              Send Report
-            </button>
-          </div>
+          {!isStudent && (
+            <div className="spd-actions-row">
+              <button
+                type="button"
+                className="spd-btn-primary"
+                onClick={() => window.print()}
+              >
+                <Sparkles size={15} />
+                Send Report
+              </button>
+            </div>
+          )}
         </div>
       </div>
 
@@ -617,7 +625,9 @@ export default function StudentPerformanceDetails({
                 </div>
               ) : (
                 <p className="spd-empty-state">
-                  No completed assessment data recorded for {studentName}.
+                  {isStudent
+                    ? 'No evaluated assessments available yet.'
+                    : `No completed assessment data recorded for ${studentName}.`}
                 </p>
               )}
             </div>
@@ -777,9 +787,11 @@ export default function StudentPerformanceDetails({
                     </p>
                   </div>
                 </div>
-                <button type="button" className="spd-btn-primary sm" onClick={openPlanModal}>
-                  <Sparkles size={14} /> Generate New Plan
-                </button>
+                {!isStudent && (
+                  <button type="button" className="spd-btn-primary sm" onClick={openPlanModal}>
+                    <Sparkles size={14} /> Generate New Plan
+                  </button>
+                )}
               </div>
 
               <div className="spd-table-wrap">
@@ -796,14 +808,16 @@ export default function StudentPerformanceDetails({
                         <td>
                           <div className="spd-action-btns">
                             <button type="button" className="spd-sm-btn" onClick={() => setViewPlan(plan)}>View</button>
-                            <button
-                              type="button"
-                              className="spd-sm-btn primary"
-                              onClick={() => assignPlan(plan.id)}
-                              disabled={plan.status === 'Assigned'}
-                            >
-                              {plan.status === 'Assigned' ? 'Assigned' : 'Assign'}
-                            </button>
+                            {!isStudent && (
+                              <button
+                                type="button"
+                                className="spd-sm-btn primary"
+                                onClick={() => assignPlan(plan.id)}
+                                disabled={plan.status === 'Assigned'}
+                              >
+                                {plan.status === 'Assigned' ? 'Assigned' : 'Assign'}
+                              </button>
+                            )}
                           </div>
                         </td>
                       </tr>
@@ -1085,9 +1099,11 @@ export default function StudentPerformanceDetails({
               <h3>{subjectSpecific ? `${subject} Remedial Plans` : 'Remedial Plans'}</h3>
               <p>Generated practice assessments for learning gaps.</p>
             </div>
-            <button type="button" className="spd-btn-primary sm" onClick={openPlanModal}>
-              <Sparkles size={14} /> Generate New Plan
-            </button>
+            {!isStudent && (
+              <button type="button" className="spd-btn-primary sm" onClick={openPlanModal}>
+                <Sparkles size={14} /> Generate New Plan
+              </button>
+            )}
           </div>
           <div className="spd-table-wrap">
             <table className="spd-remedial-table">
@@ -1100,9 +1116,11 @@ export default function StudentPerformanceDetails({
                     <td>
                       <div className="spd-action-btns">
                         <button className="spd-sm-btn" type="button" onClick={() => setViewPlan(plan)}>View</button>
-                        <button className="spd-sm-btn primary" type="button" disabled={plan.status === 'Assigned'} onClick={() => assignPlan(plan.id)}>
-                          {plan.status === 'Assigned' ? 'Assigned' : 'Assign'}
-                        </button>
+                        {!isStudent && (
+                          <button className="spd-sm-btn primary" type="button" disabled={plan.status === 'Assigned'} onClick={() => assignPlan(plan.id)}>
+                            {plan.status === 'Assigned' ? 'Assigned' : 'Assign'}
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -1247,7 +1265,7 @@ export default function StudentPerformanceDetails({
               >
                 Close
               </button>
-              {viewPlan.status !== 'Assigned' && (
+              {!isStudent && viewPlan.status !== 'Assigned' && (
                 <button
                   type="button"
                   className="spd-btn-primary"

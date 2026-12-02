@@ -11,6 +11,7 @@ import {
   GraduationCap,
 } from 'lucide-react';
 import { API_BASE_URL } from '../config/api';
+import { useAuth } from '../context/AuthContext';
 import './Analytics.css';
 import SubjectAnalytics from './SubjectAnalytics';
 import './SubjectAnalytics.css';
@@ -170,11 +171,15 @@ interface AnalyticsProps {
 }
 
 export default function Analytics({ initialView = 'analytics' }: AnalyticsProps) {
+  const { role, currentUser } = useAuth();
+  const isStudent = role === 'STUDENT';
+
   const [currentView, setCurrentView] = useState<'analytics' | 'studentsList' | 'learningGaps'>(initialView);
 
   const [overview, setOverview] = useState<AnalyticsOverview>(DEFAULT_OVERVIEW);
   const [filterOptions, setFilterOptions] = useState<AnalyticsFilterOptions>(EMPTY_FILTER_OPTIONS);
   const [students, setStudents] = useState<StudentAnalyticsItem[]>([]);
+  const [studentSelf, setStudentSelf] = useState<StudentAnalyticsItem | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [apiError, setApiError] = useState<string | null>(null);
 
@@ -192,7 +197,73 @@ export default function Analytics({ initialView = 'analytics' }: AnalyticsProps)
 
   const pageSize = 5;
 
+  // Clear all analytics and selection state immediately on role or persona switch
   useEffect(() => {
+    setSelectedStudent(null);
+    setStudentSelf(null);
+    setStudents([]);
+    setOverview(DEFAULT_OVERVIEW);
+    setFilterOptions(EMPTY_FILTER_OPTIONS);
+    setSelectedIds([]);
+    setApiError(null);
+    setCurrentView(isStudent ? 'analytics' : initialView);
+    setSelectedClass('All Classes');
+    setSelectedSection('All Sections');
+    setSelectedSubject('All Subjects');
+    setSelectedAssessment('All Assessments');
+    setSearchTerm('');
+    setCurrentPage(1);
+  }, [role, currentUser.id, isStudent, initialView]);
+
+  // Student role: fetch ONLY the logged-in student's individual performance from /api/analytics/me
+  useEffect(() => {
+    if (!isStudent) return;
+    let cancelled = false;
+
+    async function loadOwnPerformance() {
+      setIsLoading(true);
+      setApiError(null);
+      setStudentSelf(null);
+
+      try {
+        const res = await fetch(`${API_BASE_URL}/api/analytics/me`, {
+          cache: 'no-store',
+          headers: {
+            'X-Demo-Role': 'STUDENT',
+            'X-Demo-Persona': currentUser.id,
+          },
+        });
+        const data: any = await res.json().catch(() => null);
+        if (cancelled) return;
+
+        if (res.ok && data?.success && data?.student) {
+          setStudentSelf(data.student);
+        } else {
+          setStudentSelf(null);
+          setApiError(data?.message || 'Unable to load your performance analytics.');
+        }
+      } catch {
+        if (!cancelled) {
+          setStudentSelf(null);
+          setApiError('Unable to reach the analytics service. Please check your connection and try again.');
+        }
+      } finally {
+        if (!cancelled) {
+          setIsLoading(false);
+        }
+      }
+    }
+
+    void loadOwnPerformance();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isStudent, currentUser.id]);
+
+  // Teacher / Admin role: fetch aggregate analytics and evaluated student list
+  useEffect(() => {
+    if (isStudent) return;
     let cancelled = false;
 
     async function loadAnalytics() {
@@ -290,7 +361,7 @@ export default function Analytics({ initialView = 'analytics' }: AnalyticsProps)
     return () => {
       cancelled = true;
     };
-  }, [academicYear, selectedClass, selectedSection, selectedSubject, selectedAssessment, selectedPeriod]);
+  }, [isStudent, academicYear, selectedClass, selectedSection, selectedSubject, selectedAssessment, selectedPeriod]);
 
   const academicYearOptions = useMemo(() => {
     const set = new Set<string>(['2026–2027', ...filterOptions.academicYears]);
@@ -450,6 +521,57 @@ export default function Analytics({ initialView = 'analytics' }: AnalyticsProps)
       allSelected
         ? previous.filter((id) => !visibleIds.includes(id))
         : Array.from(new Set([...previous, ...visibleIds])),
+    );
+  }
+
+  if (isStudent) {
+    if (isLoading) {
+      return (
+        <div className="analytics-page">
+          <div className="analytics-loading">
+            <span className="analytics-spinner" />
+            Loading your performance analytics…
+          </div>
+        </div>
+      );
+    }
+
+    if (apiError) {
+      return (
+        <div className="analytics-page">
+          <div className="analytics-empty-chart" role="alert">
+            {apiError}
+          </div>
+        </div>
+      );
+    }
+
+    const ownStudent: StudentAnalyticsItem = studentSelf || {
+      id: currentUser.id,
+      name: currentUser.name,
+      rollNumber: '—',
+      admissionNo: '—',
+      className: currentUser.className || '—',
+      sectionName: currentUser.sectionName || '—',
+      parentName: '—',
+      parentPhone: '—',
+      testsTaken: 0,
+      avgPercentage: 0,
+      status: 'No Tests',
+      knowledgeGaps: [],
+      excelledAreas: [],
+      recentSubmissions: [],
+    };
+
+    return (
+      <StudentPerformanceDetails
+        student={ownStudent}
+        subject="All Subjects"
+        isClassTeacher={false}
+        isStudent={true}
+        onNavigateToAnalytics={() => {}}
+        onNavigateToSubjectAnalytics={() => {}}
+      />
     );
   }
 
