@@ -59,7 +59,7 @@ app.use(cors({
   },
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization', 'x-branch-id', 'x-corporate-id', 'ngrok-skip-browser-warning']
+  allowedHeaders: ['Content-Type', 'Authorization', 'x-branch-id', 'x-corporate-id', 'ngrok-skip-browser-warning', 'X-Demo-Role', 'X-Demo-Persona']
 }));
 app.use((req, res, next) => {
   if (req.url.startsWith('//')) {
